@@ -1,0 +1,1077 @@
+// ============================================================================
+// Agenti — Shared Core Types (Zero Electron Dependencies)
+// ============================================================================
+
+export type SourceKind = 'zentao' | 'github' | 'gitlab' | 'custom-rest' | 'webhook';
+
+export type AgentKind = 'codex' | 't3' | 'antigravity' | 'codebuddy' | 'claude' | 'custom';
+
+export type DispatchMode = 'worktree-fix' | 'current-branch-fix' | 'analyze-only';
+
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+export type ResolvedTheme = 'light' | 'dark';
+
+export type ServiceStack = 'maven' | 'frontend' | 'node' | 'custom';
+
+export type DeployTargetKind =
+  | 'docker-start-sh'
+  | 'ssh-static-web'
+  | 'node-runtime'
+  | 'custom-script';
+
+export type AutonomyLevel =
+  | 'analyze-only'
+  | 'approve-before-push'
+  | 'approve-before-release'
+  | 'full-auto';
+
+export type TaskPhase =
+  | 'queued'
+  | 'investigating'
+  | 'waiting_approval'
+  | 'deploying'
+  | 'verifying'
+  | 'closing'
+  | 'completed'
+  | 'failed'
+  | 'stopped';
+
+export type TaskStatus = 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'stopped';
+
+// ============================================================================
+// Server, Build, Deploy & ServiceAsset
+// ============================================================================
+
+export interface ServerConnectionConfig {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: 'privateKey' | 'password';
+  password?: string;
+  privateKeyPath?: string;
+  privateKeyPassphrase?: string;
+  timeoutSec: number;
+  remoteTempDir: string;
+  notes?: string;
+}
+
+export interface BuildSpec {
+  stack: ServiceStack;
+  /** Local git/code repository root directory */
+  repoPath: string;
+  /** Optional sub-module relative path (Maven -pl or monorepo package dir) */
+  subModule?: string;
+  maven?: {
+    mvnPath?: string;
+    javaHome?: string;
+    settingsXml?: string;
+    profiles?: string;
+    args?: string;
+    installLocallyWhenDep?: boolean;
+  };
+  node?: {
+    packageManager?: 'auto' | 'pnpm' | 'npm' | 'yarn';
+    nodePath?: string;
+    installCommand?: string;
+    buildCommand?: string;
+    outputDir?: string;
+  };
+  custom?: {
+    buildCommand: string;
+    artifactPath: string;
+  };
+}
+
+export interface DeployTargetSpec {
+  kind: DeployTargetKind;
+  serverId: string;
+  enableBackup: boolean;
+  keepBackups: number;
+  verifyMd5: boolean;
+  dockerStartSh?: {
+    containerName: string;
+    startShPath: string;
+    baseDir: string;
+    jarDir: string;
+    logDir: string;
+    serviceName: string;
+    jarName: string;
+    port: number;
+    preCheck: boolean;
+    startupKeyword: string;
+    startupTimeoutSec: number;
+  };
+  sshStaticWeb?: {
+    remoteDeployDir: string;
+    backupBaseDir: string;
+    useSymlinkSwitch?: boolean;
+    reloadCommand?: string;
+    healthCheckUrl?: string;
+    startupTimeoutSec?: number;
+  };
+  nodeRuntime?: {
+    runtime: 'docker' | 'pm2' | 'systemd';
+    remoteAppDir: string;
+    backupBaseDir?: string;
+    serviceOrContainerName: string;
+    installProdDeps?: boolean;
+    restartCommand: string;
+    port?: number;
+    healthCheckUrl?: string;
+    logCommand?: string;
+    startupTimeoutSec?: number;
+  };
+  customScript?: {
+    remoteTempDir: string;
+    target: 'host' | 'container';
+    containerName?: string;
+    scriptContent: string;
+    healthCheckCommand?: string;
+    logCommand?: string;
+  };
+}
+
+export interface ServiceAsset {
+  id: string;
+  name: string;
+  displayName?: string;
+  enabled: boolean;
+  stack: ServiceStack;
+  /** Pure library / SDK module that only builds/installs locally without deploying */
+  libraryOnly?: boolean;
+  build: BuildSpec;
+  deploy?: DeployTargetSpec;
+  envProfileIds?: string[];
+  manualDependsOn?: string[];
+  matchKeywords?: string[];
+}
+
+export interface StartShServiceItem {
+  name: string;
+  jar: string;
+  port: number;
+  env: string;
+  mode: string;
+  args: string;
+  localProjectDir?: string;
+  localModule?: string;
+}
+
+export interface BuildArtifact {
+  serviceId: string;
+  serviceName: string;
+  stack: ServiceStack;
+  kind: 'file' | 'directory' | 'archive';
+  localPath: string;
+  fileName: string;
+  sizeBytes: number;
+  md5?: string;
+  gitCommit?: string;
+  gitBranch?: string;
+  /** Temporary archive created by builder that caller may clean up after deploy */
+  temporary?: boolean;
+}
+
+export interface ServiceInspectResult {
+  serviceId: string;
+  serviceName: string;
+  stack: ServiceStack;
+  repoExists: boolean;
+  isGitRepo: boolean;
+  currentBranch?: string;
+  branches: string[];
+  isDirty: boolean;
+  dirtyFiles: string[];
+  lastCommit?: string;
+  detectedPackageManager?: string;
+  detectedModules?: string[];
+  latestArtifact?: {
+    path: string;
+    name: string;
+    sizeBytes: number;
+    mtimeMs: number;
+  };
+  warnings: string[];
+}
+
+export type DeployStepId =
+  | 'prepare'
+  | 'build'
+  | 'upload'
+  | 'backup_switch'
+  | 'restart'
+  | 'health_check';
+
+export type DeployStepStatus = 'pending' | 'running' | 'success' | 'failed' | 'skipped';
+
+export interface PipelineStepState {
+  id: DeployStepId;
+  label: string;
+  status: DeployStepStatus;
+  message?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  durationMs?: number;
+}
+
+export interface UploadProgress {
+  transferredBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBytesPerSec: number;
+  fileName: string;
+}
+
+export interface DeployPlan {
+  serviceId: string;
+  serviceName: string;
+  stack: ServiceStack;
+  targetKind: DeployTargetKind | 'library-only';
+  serverLabel: string;
+  steps: string[];
+  warnings: string[];
+  ready: boolean;
+}
+
+export interface BackupEntry {
+  name: string;
+  fullPath: string;
+  archiveDir?: string;
+  sizeBytes: number;
+  modifiedAt: string;
+  source: 'start_sh' | 'static_release' | 'node_backup' | 'host';
+}
+
+export interface ServiceRuntimeStatus {
+  serviceId: string;
+  serviceName: string;
+  stack: ServiceStack;
+  status: 'running' | 'stopped' | 'degraded' | 'unknown';
+  pid?: string;
+  port?: number;
+  summary: string;
+  rawOutput?: string;
+  checkedAt: string;
+}
+
+export interface DeployLogEntry {
+  id: number;
+  timestamp: string;
+  level: 'info' | 'warn' | 'error' | 'success' | 'cmd';
+  step?: DeployStepId;
+  text: string;
+}
+
+export interface DeployResult {
+  ok: boolean;
+  serviceId: string;
+  serviceName: string;
+  action: 'deploy' | 'rollback';
+  summary: string;
+  warning?: string;
+  failedStep?: DeployStepId;
+  backupName?: string;
+  artifactPath?: string;
+  pid?: string;
+  port?: number;
+  steps: PipelineStepState[];
+  tailLog?: string;
+}
+
+// ============================================================================
+// Dependency Graph & Impact Analysis
+// ============================================================================
+
+export type RiskSignal =
+  | 'sql_or_ddl_changed'
+  | 'config_or_env_changed'
+  | 'multi_service_impact'
+  | 'shared_library_changed'
+  | 'dirty_unrelated_files'
+  | 'unmerged_worktree_branch'
+  | 'dependency_cycle';
+
+export interface DependencyEdge {
+  fromServiceId: string;
+  toServiceId: string;
+  reason: 'maven-pom' | 'package-json' | 'manual';
+  detail?: string;
+}
+
+export interface ImpactServiceEntry {
+  serviceId: string;
+  serviceName: string;
+  stack: ServiceStack;
+  repoPath: string;
+  directChangedFiles: string[];
+  reason: 'direct-change' | 'transitive-dependency';
+  needsBuild: boolean;
+  needsDeploy: boolean;
+  note?: string;
+}
+
+export interface ReleasePlanStep {
+  order: number;
+  serviceId: string;
+  serviceName: string;
+  stack: ServiceStack;
+  action: 'local-install' | 'build-and-deploy' | 'skip-docs-only';
+  dependsOn: string[];
+  reason: string;
+}
+
+export interface ImpactAnalysisResult {
+  analyzedAt: string;
+  impactedServices: ImpactServiceEntry[];
+  releasePlan: ReleasePlanStep[];
+  dependencyGraph: DependencyEdge[];
+  riskSignals: RiskSignal[];
+  hasCycle: boolean;
+  cycleNodes?: string[];
+  summary: string;
+}
+
+// ============================================================================
+// Delivery Policy, Safety Gates & Approvals
+// ============================================================================
+
+export interface SafetyGates {
+  requireApprovalOnSqlOrConfig: boolean;
+  multiServiceMode: 'auto-topo-order' | 'require-approval';
+  allowAutoAssignByRole: boolean;
+  allowAutoResolve: boolean;
+  onDeployFailure: 'return-logs-to-agent' | 'auto-rollback' | 'pause-for-human';
+  maxDeployRetriesPerTask: number;
+  blockUnmergedWorktreeDeploy: boolean;
+}
+
+export interface RoutePolicyRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  sourceId: string;
+  keywords: string;
+  primaryServiceId: string;
+  relatedServiceIds: string[];
+  /** Fallback raw repo path when not bound to a ServiceAsset yet */
+  repoPath?: string;
+  extraRepoPaths?: string[];
+  agentId: string;
+  promptTemplateId?: string;
+  envProfileId?: string;
+  workMode: DispatchMode;
+  baseBranch: string;
+  autoTriggerOnNewIssue: boolean;
+  autonomyLevel: AutonomyLevel;
+  gatesOverride?: Partial<SafetyGates>;
+  extraPrompt?: string;
+}
+
+export type ApprovalKind =
+  | 'git-push'
+  | 'deploy'
+  | 'multi-service-deploy'
+  | 'handoff'
+  | 'rollback'
+  | 'decision';
+
+export interface ApprovalPreview {
+  services?: string[];
+  files?: string[];
+  branch?: string;
+  proposedAction?: string;
+  proposedAssignee?: string;
+  proposedComment?: string;
+  riskSignals?: RiskSignal[];
+}
+
+export interface ApprovalRecord {
+  id: string;
+  taskId: string;
+  kind: ApprovalKind;
+  title: string;
+  reason: string;
+  targetDigest: string;
+  preview: ApprovalPreview;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  createdAt: string;
+  decidedAt?: string;
+  expiresAt?: string;
+  userNote?: string;
+  /** Whether the issued one-time approvalToken has already been consumed */
+  consumed?: boolean;
+}
+
+export type PolicyDecision = 'allow' | 'deny' | 'require_approval';
+
+export interface PolicyEvaluationResult {
+  decision: PolicyDecision;
+  reason: string;
+  approvalKind?: ApprovalKind;
+  riskSignals: RiskSignal[];
+}
+
+// ============================================================================
+// Issue Sources, Workflows & Environments
+// ============================================================================
+
+export type DatabaseKind =
+  | 'mysql'
+  | 'postgresql'
+  | 'sqlite'
+  | 'mongodb'
+  | 'redis'
+  | 'mssql'
+  | 'oracle'
+  | 'other';
+
+export interface DatabaseConnectionConfig {
+  id: string;
+  name: string;
+  kind: DatabaseKind;
+  host?: string;
+  port?: string;
+  database?: string;
+  username?: string;
+  password?: string;
+  connectionUrl?: string;
+  readOnly?: boolean;
+  notes?: string;
+}
+
+export interface ServiceEndpointConfig {
+  id: string;
+  name: string;
+  url: string;
+  notes?: string;
+}
+
+export interface EnvVarEntry {
+  id: string;
+  key: string;
+  value: string;
+  secret?: boolean;
+}
+
+export interface ProjectEnvProfile {
+  id: string;
+  name: string;
+  enabled: boolean;
+  repoPath: string;
+  databases: DatabaseConnectionConfig[];
+  services: ServiceEndpointConfig[];
+  envVars: EnvVarEntry[];
+  commands?: string;
+  notes?: string;
+}
+
+export interface IssueSourceConfig {
+  id: string;
+  name: string;
+  kind: SourceKind;
+  enabled: boolean;
+  // Zentao
+  baseUrl?: string;
+  webBaseUrl?: string;
+  account?: string;
+  password?: string;
+  productId?: number | null;
+  onlyAssignedToMe?: boolean;
+  onlyActive?: boolean;
+  // GitHub
+  githubRepo?: string;
+  githubToken?: string;
+  githubAssignee?: string;
+  githubLabels?: string;
+  // GitLab
+  gitlabUrl?: string;
+  gitlabProjectId?: string;
+  gitlabToken?: string;
+  gitlabAssignee?: string;
+  gitlabLabels?: string;
+  // Custom REST
+  restUrl?: string;
+  restHeadersJson?: string;
+  restItemsPath?: string;
+  restFieldId?: string;
+  restFieldTitle?: string;
+  restFieldStatus?: string;
+  restFieldDescription?: string;
+  restFieldUrl?: string;
+  restFieldAssignee?: string;
+  restFieldPriority?: string;
+  // Webhook
+  webhookSecret?: string;
+  /** Default false in Agenti since agents use local MCP Server rather than raw credentials */
+  shareCredentialsWithAgent?: boolean;
+}
+
+export interface IssueItem {
+  key: string;
+  externalId: string;
+  sourceId: string;
+  sourceName: string;
+  sourceKind: SourceKind;
+  projectName: string;
+  title: string;
+  status: string;
+  priority: string;
+  assignee: string;
+  assignedToAccount?: string;
+  openedBy?: string;
+  openedByAccount?: string;
+  productId?: number;
+  projectId?: number;
+  executionId?: number;
+  openedDate: string;
+  moduleTitle?: string;
+  labels?: string[];
+  webUrl: string;
+  description?: string;
+}
+
+export interface IssueActivity {
+  id: string;
+  date: string;
+  actor: string;
+  action: string;
+  summary: string;
+  comment?: string;
+  changes?: string[];
+}
+
+export interface IssueAttachment {
+  title: string;
+  url?: string;
+  localPath?: string;
+  isImage?: boolean;
+  previewDataUrl?: string;
+}
+
+export interface IssueDetail extends IssueItem {
+  descriptionText: string;
+  statusSummary?: string;
+  attachments: IssueAttachment[];
+  activities?: IssueActivity[];
+}
+
+export interface IssueChangeEvent {
+  type: 'added' | 'status-changed';
+  issue: IssueItem;
+  fromStatus?: string;
+  toStatus?: string;
+}
+
+export type IssueHandoffAction = 'resolve' | 'assign';
+
+export interface IssueUserOption {
+  value: string;
+  label: string;
+  account: string;
+  numericId?: number;
+  role?: string;
+}
+
+export interface IssueBuildOption {
+  value: string;
+  label: string;
+}
+
+export interface RepoGitPreflight {
+  isGitRepo: boolean;
+  workDir: string;
+  branch?: string;
+  dirtyCount: number;
+  unpushedCount: number;
+  hasUpstream: boolean;
+  summary: string;
+}
+
+export type WorkflowRoleKey =
+  | 'product'
+  | 'frontend'
+  | 'backend'
+  | 'qa'
+  | 'mobile'
+  | 'ops'
+  | 'design'
+  | 'dev'
+  | 'other';
+
+export interface RoleAssigneeEntry {
+  id: string;
+  roleKey: string;
+  roleLabel: string;
+  responsibility?: string;
+  value: string;
+  label: string;
+  account: string;
+}
+
+export interface IssueWorkflowMeta {
+  issueKey: string;
+  sourceId: string;
+  sourceKind: SourceKind;
+  sourceName: string;
+  supportsRemoteAssign: boolean;
+  supportsRemoteResolve: boolean;
+  supportsMailto: boolean;
+  supportsResolution: boolean;
+  supportsBuild: boolean;
+  supportsConsumed: boolean;
+  supportsLabels: boolean;
+  supportsCloseOnResolve: boolean;
+  users: IssueUserOption[];
+  builds: IssueBuildOption[];
+  resolutions: Array<{ value: string; label: string }>;
+  defaultQaAssignee?: string;
+  defaultQaLabel?: string;
+  defaultResolveAssignee?: string;
+  defaultResolveLabel?: string;
+  defaultAssignAssignee?: string;
+  defaultAssignLabel?: string;
+  roleAssignees?: RoleAssigneeEntry[];
+  currentAssignee?: string;
+  fallbackAssignUrl?: string;
+  fallbackResolveUrl?: string;
+  gitPreflight?: RepoGitPreflight;
+  warning?: string;
+}
+
+export interface IssueHandoffRequest {
+  issueKey: string;
+  taskId?: string;
+  action: IssueHandoffAction;
+  assignedTo?: string;
+  assignedToLabel?: string;
+  role?: string;
+  mailto?: string[];
+  resolution?: string;
+  resolvedBuild?: string;
+  resolvedDate?: string;
+  consumed?: number;
+  duplicateBug?: number;
+  labels?: string[];
+  closeIssue?: boolean;
+  comment?: string;
+  agentId?: string;
+  model?: string;
+  reasoningEffort?: AgentConfig['reasoningEffort'];
+}
+
+export interface IssueHandoffResult {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  taskId?: string;
+  fallbackUrl?: string;
+  usedWebFormFallback?: boolean;
+}
+
+export interface SavedWorkflowContact {
+  id: string;
+  sourceId?: string;
+  value: string;
+  label: string;
+  account: string;
+  role: WorkflowRoleKey;
+}
+
+export interface WorkflowPreferences {
+  savedContacts: SavedWorkflowContact[];
+  recentBySource: Record<string, IssueUserOption[]>;
+  lastBuildBySource: Record<string, string>;
+  defaultResolveAssigneeBySource: Record<string, IssueUserOption>;
+  defaultAssignAssigneeBySource: Record<string, IssueUserOption>;
+  roleAssigneesBySource: Record<string, RoleAssigneeEntry[]>;
+  lastConsumed?: string;
+  preferWebResolveBySource: Record<string, boolean>;
+}
+
+export interface ParkedIssueInfo {
+  issueKey: string;
+  parkedAt: string;
+  note?: string;
+  resumeAt?: string;
+}
+
+// ============================================================================
+// Agents, Prompt Templates & Tasks
+// ============================================================================
+
+export interface AgentConfig {
+  id: string;
+  name: string;
+  kind: AgentKind;
+  enabled: boolean;
+  cliPath: string;
+  model?: string;
+  reasoningEffort?: '' | 'low' | 'medium' | 'high' | 'xhigh';
+  extraArgs?: string;
+  customCommand?: string;
+  customArgsTemplate?: string;
+  codexSandbox?: 'read-only' | 'workspace-write' | 'danger-full-access';
+  agyMode?: 'accept-edits' | 'auto' | 'plan';
+  codebuddyPermissionMode?: 'acceptEdits' | 'auto' | 'plan' | 'bypassPermissions';
+  claudePermissionMode?: 'acceptEdits' | 'plan' | 'bypassPermissions' | 'default';
+  t3Provider?: string;
+}
+
+export interface PromptTemplateItem {
+  id: string;
+  name: string;
+  description?: string;
+  content: string;
+  builtin?: boolean;
+}
+
+export interface AgentOptionItem {
+  value: string;
+  label: string;
+  group?: string;
+}
+
+export interface AgentHealthStatus {
+  agentId: string;
+  kind: AgentKind;
+  available: boolean;
+  cliPath: string;
+  version?: string;
+  error?: string;
+  detectedModels?: AgentOptionItem[];
+  detectedProviders?: AgentOptionItem[];
+  defaultModelHint?: string;
+  loadingModels?: boolean;
+  checkedAt?: string;
+}
+
+export interface TaskWorkStep {
+  id: string;
+  kind: 'command' | 'file' | 'search' | 'tool' | 'thinking' | 'mcp';
+  title: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+}
+
+export interface TaskRunMeta {
+  agentName: string;
+  agentKind: AgentKind;
+  model?: string;
+  reasoningEffort?: AgentConfig['reasoningEffort'];
+  mode: DispatchMode;
+  durationMs?: number;
+}
+
+export interface TaskMessage {
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  createdAt: string;
+  meta?: TaskRunMeta;
+  steps?: TaskWorkStep[];
+}
+
+export interface TaskDeploymentRecord {
+  id: string;
+  taskId?: string;
+  serviceId: string;
+  serviceName: string;
+  stack: ServiceStack;
+  action: 'deploy' | 'rollback';
+  status: 'queued' | 'running' | 'success' | 'failed' | 'cancelled';
+  steps: PipelineStepState[];
+  backupName?: string;
+  startedAt: string;
+  finishedAt?: string;
+  summary?: string;
+  tailLog?: string;
+}
+
+export interface DeliveryTask {
+  id: string;
+  issueKey: string;
+  externalId: string;
+  sourceId: string;
+  sourceName: string;
+  sourceKind: SourceKind;
+  issueTitle: string;
+  issueUrl: string;
+  agentId: string;
+  agentName: string;
+  agentKind: AgentKind;
+  model?: string;
+  reasoningEffort?: AgentConfig['reasoningEffort'];
+  ruleId?: string;
+  ruleName?: string;
+  promptTemplateId?: string;
+  promptTemplateName?: string;
+  primaryServiceId?: string;
+  relatedServiceIds?: string[];
+  repoPath: string;
+  extraRepoPaths?: string[];
+  workDir?: string;
+  mode: DispatchMode;
+  autonomyLevel: AutonomyLevel;
+  gatesOverride?: Partial<SafetyGates>;
+  baseBranch?: string;
+  branchName?: string;
+  status: TaskStatus;
+  phase: TaskPhase;
+  sessionId?: string;
+  createdAt: string;
+  updatedAt: string;
+  runStartedAt?: string;
+  lastDurationMs?: number;
+  totalDurationMs?: number;
+  summary?: string;
+  streamingText?: string;
+  streamingSteps?: TaskWorkStep[];
+  error?: string;
+  messages: TaskMessage[];
+  rawLog?: string;
+  /** Structured delivery cards */
+  impact?: ImpactAnalysisResult;
+  deployments: TaskDeploymentRecord[];
+  deployRetries: number;
+}
+
+// ============================================================================
+// MCP, Logs, Git & App Config
+// ============================================================================
+
+export interface McpRuntimeMetadata {
+  version: number;
+  pid: number;
+  url: string;
+  port: number;
+  token: string;
+  startedAt: string;
+  bridgeScriptPath?: string;
+}
+
+export interface McpClientRegistrationStatus {
+  client: 'claude' | 'codex' | 't3' | 'antigravity' | 'codebuddy' | 'cursor';
+  label: string;
+  configPath?: string;
+  registered: boolean;
+  snippet: string;
+  note?: string;
+}
+
+export interface LegacyMigrationSummary {
+  importedSources: number;
+  importedAgents: number;
+  importedEnvironments: number;
+  importedTemplates: number;
+  importedRoleEntries: number;
+  importedServers: number;
+  importedServices: number;
+  importedRules: number;
+  warnings: string[];
+}
+
+export interface LogEntry {
+  id: string;
+  time: string;
+  level: 'info' | 'warn' | 'error' | 'success';
+  source: 'monitor' | 'agent' | 'source' | 'webhook' | 'mcp' | 'release' | 'approval' | 'system';
+  message: string;
+}
+
+export interface MonitorStatus {
+  running: boolean;
+  checking: boolean;
+  lastCheckAt: string | null;
+  lastError: string | null;
+  issueCount: number;
+  activeDispatchCount: number;
+  queuedDispatchCount: number;
+  pendingApprovalCount: number;
+  activeReleaseCount: number;
+  webhookListening: boolean;
+  webhookUrl: string | null;
+  mcpListening: boolean;
+  mcpUrl: string | null;
+}
+
+export interface GitBranchOption {
+  name: string;
+  isCurrent?: boolean;
+  isRemote?: boolean;
+}
+
+export interface GitBranchesResult {
+  ok: boolean;
+  isGit: boolean;
+  currentBranch: string;
+  branches: GitBranchOption[];
+  error?: string;
+}
+
+export interface GitChangedFile {
+  path: string;
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+  additions: number;
+  deletions: number;
+  staged?: boolean;
+  binary?: boolean;
+}
+
+export interface GitDiffSummaryResult {
+  ok: boolean;
+  isGitRepo: boolean;
+  workDir: string;
+  branch?: string;
+  files: GitChangedFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  scope: 'working-tree' | 'branch-commits' | 'clean';
+  scopeLabel?: string;
+  baseRef?: string;
+  error?: string;
+}
+
+export interface GitFileDiffResult {
+  ok: boolean;
+  filePath: string;
+  diffText: string;
+  truncated?: boolean;
+  error?: string;
+}
+
+export interface AppConfig {
+  sources: IssueSourceConfig[];
+  agents: AgentConfig[];
+  defaultAgentId: string;
+  servers: ServerConnectionConfig[];
+  services: ServiceAsset[];
+  rules: RoutePolicyRule[];
+  environments: ProjectEnvProfile[];
+  policy: {
+    /** Global master kill switch (AND semantics with per-rule autoTriggerOnNewIssue and full-auto) */
+    allowAutonomousExecution: boolean;
+    defaultAutonomyLevel: AutonomyLevel;
+    gates: SafetyGates;
+  };
+  monitor: {
+    enabled: boolean;
+    pollIntervalMinutes: number;
+    notifyOnAdded: boolean;
+    notifyOnStatusChange: boolean;
+  };
+  webhook: {
+    enabled: boolean;
+    port: number;
+  };
+  mcp: {
+    enabled: boolean;
+    preferredPort: number;
+    autoSyncBridge: boolean;
+  };
+  toast: {
+    durationSeconds: number;
+    playSound: boolean;
+    notifyOnTaskFinished: boolean;
+    notifyOnApprovalRequired: boolean;
+  };
+  dispatch: {
+    defaultRepoPath: string;
+    extraRepoPaths: string[];
+    defaultMode: DispatchMode;
+    maxConcurrent: number;
+    defaultWorktreeBase: string;
+    defaultPromptTemplate: string;
+    promptTemplates: PromptTemplateItem[];
+    defaultPromptTemplateId: string;
+  };
+  app: {
+    theme: ThemeMode;
+    openAtLogin: boolean;
+    minimizeToTray: boolean;
+  };
+}
+
+export interface AgentiSnapshot {
+  config: AppConfig;
+  issues: IssueItem[];
+  parkedIssues: Record<string, ParkedIssueInfo>;
+  workflowPrefs: WorkflowPreferences;
+  tasks: DeliveryTask[];
+  approvals: ApprovalRecord[];
+  recentDeployments: TaskDeploymentRecord[];
+  logs: LogEntry[];
+  status: MonitorStatus;
+}
+
+export interface AgentiApi {
+  platform: string;
+  getSnapshot: () => Promise<AgentiSnapshot>;
+  getResolvedTheme: () => Promise<ResolvedTheme>;
+  saveConfig: (config: AppConfig) => Promise<{ ok: boolean; config: AppConfig; error?: string }>;
+  importLegacyConfigs: () => Promise<{ ok: boolean; summary?: LegacyMigrationSummary; error?: string }>;
+  checkNow: () => Promise<{ ok: boolean; issueCount?: number; changes?: number; error?: string }>;
+  toggleMonitor: (enabled: boolean) => Promise<MonitorStatus>;
+  getIssueDetail: (issueKey: string) => Promise<{ ok: boolean; detail?: IssueDetail; error?: string }>;
+  getIssueWorkflowMeta: (params: {
+    issueKey: string;
+    taskId?: string;
+  }) => Promise<{ ok: boolean; meta?: IssueWorkflowMeta; error?: string }>;
+  handoffIssue: (params: IssueHandoffRequest) => Promise<IssueHandoffResult>;
+  dispatchIssue: (params: {
+    issueKey: string;
+    ruleId?: string;
+    agentId?: string;
+    primaryServiceId?: string;
+    repoPath?: string;
+    extraRepoPaths?: string[];
+    mode?: DispatchMode;
+    autonomyLevel?: AutonomyLevel;
+    baseBranch?: string;
+    promptTemplateId?: string;
+    extraPrompt?: string;
+  }) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
+  approveRequest: (params: {
+    approvalId: string;
+    userNote?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  rejectRequest: (params: {
+    approvalId: string;
+    userNote?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  detectImpact: (params: {
+    serviceIds?: string[];
+    repoPaths?: string[];
+    workMode?: DispatchMode;
+    isWorktree?: boolean;
+  }) => Promise<{ ok: boolean; impact?: ImpactAnalysisResult; error?: string }>;
+  inspectService: (serviceId: string) => Promise<{ ok: boolean; inspect?: ServiceInspectResult; error?: string }>;
+  dryRunDeploy: (serviceId: string) => Promise<{ ok: boolean; plan?: DeployPlan; error?: string }>;
+  runDeploy: (params: {
+    serviceId: string;
+    taskId?: string;
+    skipBuild?: boolean;
+    skipHealthCheck?: boolean;
+  }) => Promise<DeployResult>;
+  listServiceBackups: (serviceId: string) => Promise<{ ok: boolean; backups?: BackupEntry[]; error?: string }>;
+  rollbackService: (params: {
+    serviceId: string;
+    backupName?: string;
+    latest?: boolean;
+    taskId?: string;
+  }) => Promise<DeployResult>;
+  checkServiceStatus: (serviceId: string) => Promise<{ ok: boolean; status?: ServiceRuntimeStatus; error?: string }>;
+  fetchServiceLogs: (params: {
+    serviceId: string;
+    lines?: number;
+  }) => Promise<{ ok: boolean; logs?: string; error?: string }>;
+  getMcpRegistrationStatus: () => Promise<McpClientRegistrationStatus[]>;
+  onStateUpdated: (cb: (snapshot: AgentiSnapshot) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    agenti: AgentiApi;
+  }
+}

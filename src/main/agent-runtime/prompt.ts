@@ -1,0 +1,259 @@
+import path from 'node:path';
+import { formatAutonomyLabel, formatModeShortLabel, formatStackLabel } from '../../shared/formatters';
+import type {
+  AutonomyLevel,
+  DispatchMode,
+  IssueDetail,
+  IssueUserOption,
+  ProjectEnvProfile,
+  RoleAssigneeEntry,
+  SafetyGates,
+  ServiceAsset,
+} from '../../shared/types';
+
+function normalizeRepoForMatch(p: string): string {
+  const trimmed = (p || '').trim();
+  if (!trimmed) return '';
+  const resolved = path.resolve(trimmed).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function matchProjectEnvironments(
+  profiles: ProjectEnvProfile[] | undefined,
+  repoPath: string,
+  extraRepoPaths?: string[],
+  explicitProfileIds?: string[],
+): ProjectEnvProfile[] {
+  const enabled = (profiles || []).filter((p) => p && p.enabled);
+  if (enabled.length === 0) return [];
+
+  const result: ProjectEnvProfile[] = [];
+  const seen = new Set<string>();
+  const add = (p?: ProjectEnvProfile) => {
+    if (!p || seen.has(p.id)) return;
+    seen.add(p.id);
+    result.push(p);
+  };
+
+  for (const id of explicitProfileIds || []) {
+    if (id) add(enabled.find((p) => p.id === id));
+  }
+
+  const targetRepos = new Set(
+    [repoPath, ...(extraRepoPaths || [])].map(normalizeRepoForMatch).filter(Boolean),
+  );
+  if (targetRepos.size > 0) {
+    for (const p of enabled) {
+      const rp = normalizeRepoForMatch(p.repoPath);
+      if (rp && targetRepos.has(rp)) add(p);
+    }
+  }
+
+  for (const p of enabled) {
+    if (!p.repoPath?.trim()) add(p);
+  }
+  return result;
+}
+
+function formatEnvironmentProfiles(profiles: ProjectEnvProfile[]): string[] {
+  if (!profiles || profiles.length === 0) return [];
+  const lines: string[] = ['', '## 项目环境与数据库参考'];
+  for (const p of profiles) {
+    const scope = p.repoPath?.trim() ? `（关联目录：${p.repoPath.trim()}）` : '（全局通用环境）';
+    lines.push('', `### ${p.name}${scope}`);
+
+    if (p.databases && p.databases.length > 0) {
+      lines.push('**数据库连接：**');
+      for (const db of p.databases) {
+        const parts: string[] = [];
+        if (db.host?.trim()) {
+          parts.push(db.port?.trim() ? `${db.host.trim()}:${db.port.trim()}` : db.host.trim());
+        }
+        if (db.database?.trim()) parts.push(`库名/DB: ${db.database.trim()}`);
+        if (db.username?.trim()) parts.push(`用户: ${db.username.trim()}`);
+        if (db.password) parts.push(`密码: ${db.password}`);
+        if (db.connectionUrl?.trim()) parts.push(`连接串: ${db.connectionUrl.trim()}`);
+        const detail = parts.length > 0 ? parts.join(' | ') : '（未填连接参数）';
+        const roTag = db.readOnly !== false ? ' [⚠️ 只读：仅允许查询，严禁写/删数据]' : '';
+        lines.push(`- **${db.name || db.kind}** (${db.kind}): ${detail}${roTag}`);
+        if (db.notes?.trim()) lines.push(`  - 说明：${db.notes.trim()}`);
+      }
+    }
+
+    const validServices = (p.services || []).filter((s) => s.name?.trim() || s.url?.trim());
+    if (validServices.length > 0) {
+      lines.push('**服务与接口环境：**');
+      for (const s of validServices) {
+        const note = s.notes?.trim() ? `（${s.notes.trim()}）` : '';
+        lines.push(`- ${s.name?.trim() || '服务'}: ${s.url?.trim() || '-'}${note}`);
+      }
+    }
+
+    const validVars = (p.envVars || []).filter((v) => v.key?.trim());
+    if (validVars.length > 0) {
+      lines.push('**环境变量：**');
+      for (const v of validVars) {
+        lines.push(`- \`${v.key.trim()}=${v.value ?? ''}\``);
+      }
+    }
+
+    if (p.commands?.trim()) lines.push('**常用命令：**', '```', p.commands.trim(), '```');
+    if (p.notes?.trim()) lines.push(`**环境说明：** ${p.notes.trim()}`);
+  }
+  return lines;
+}
+
+export interface BuildDeliveryPromptParams {
+  taskId: string;
+  issue: IssueDetail;
+  mode: DispatchMode;
+  autonomyLevel: AutonomyLevel;
+  gates: SafetyGates;
+  templateContent: string;
+  services?: ServiceAsset[];
+  extraDirs?: string[];
+  envProfiles?: ProjectEnvProfile[];
+  handoffDefaults?: {
+    resolve?: IssueUserOption;
+    assign?: IssueUserOption;
+    roleAssignees?: RoleAssigneeEntry[];
+  };
+  extraPrompt?: string;
+}
+
+/**
+ * Build the MCP-first prompt for Agenti delivery tasks.
+ * Never embeds raw issue-tracker credentials by default; directs the agent to Agenti's local MCP tools.
+ */
+export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
+  const {
+    taskId,
+    issue,
+    mode,
+    autonomyLevel,
+    gates,
+    templateContent,
+    services = [],
+    extraDirs = [],
+    envProfiles = [],
+    handoffDefaults,
+    extraPrompt,
+  } = params;
+
+  const firstLine = `[${issue.sourceName}] #${issue.externalId} ${issue.title}`.slice(0, 90);
+  const lines: string[] = [
+    firstLine,
+    '',
+    '## Agenti 任务与策略上下文',
+    `- Task ID: \`${taskId}\` | Issue Key: \`${issue.key}\``,
+    `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`)`,
+    `- 闭环策略级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
+    `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'} | 按分工转派=${gates.allowAutoAssignByRole ? '允许' : '需审批'}`,
+    `- **内置本地 MCP 工具**：可直接使用 \`agent_get_context\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_logs\` / \`issue_resolve\` / \`issue_assign\` / \`agent_request_approval\`（所有写操作均由 Agenti 策略网关保护，若返回 \`waiting_approval\` 请立即汇报当前进展并结束本轮等待审批恢复）。`,
+    '',
+    '## 缺陷 / 任务详情',
+    `- 来源: ${issue.sourceName} (${issue.sourceKind})`,
+    `- 编号: #${issue.externalId}`,
+    `- 标题: ${issue.title}`,
+    `- 项目/产品: ${issue.projectName}`,
+    `- 模块: ${issue.moduleTitle || '-'}`,
+    `- 状态: ${issue.statusSummary || issue.status} | 优先级: ${issue.priority} | 指派人: ${issue.assignee}`,
+    issue.webUrl ? `- 原始链接: ${issue.webUrl}` : '',
+    '',
+    '## 复现步骤 / 详细描述',
+    issue.descriptionText || '（未提供详细描述）',
+  ].filter((x) => x !== undefined);
+
+  if (issue.activities && issue.activities.length > 0) {
+    lines.push('', '## 流转状态与备注记录');
+    for (const act of issue.activities.slice(-15)) {
+      const changeText = act.changes && act.changes.length > 0 ? ` [${act.changes.join('；')}]` : '';
+      lines.push(`- ${act.date ? `${act.date} ` : ''}${act.summary}${changeText}`);
+      if (act.comment) lines.push(`  - 备注：${act.comment}`);
+    }
+  }
+
+  if (issue.attachments.length > 0) {
+    const localMedia = issue.attachments.filter((a) => a.localPath);
+    if (localMedia.length > 0) {
+      lines.push('', '## 截图与附件（已自动下载到本地，可直接读取查看）');
+      for (const a of localMedia) {
+        lines.push(`- ${a.isImage ? '[截图]' : '[附件]'} ${a.title}: \`${a.localPath}\``);
+      }
+    }
+  }
+
+  if (services.length > 0) {
+    lines.push('', '## 关联服务资产（可通过 MCP deploy_* / workspace_detect_impact 自动识别与发布）');
+    for (const svc of services) {
+      const role = svc.libraryOnly ? '公共库 (local-install)' : svc.deploy ? `可发布 (${svc.deploy.kind})` : '仅构建';
+      lines.push(
+        `- **${svc.name}** (${formatStackLabel(svc.stack)} · ${role}) — 仓库: \`${svc.build.repoPath}\`${svc.build.subModule ? ` / 模块: \`${svc.build.subModule}\`` : ''}`,
+      );
+    }
+  }
+
+  const cleanExtraDirs = extraDirs.map((d) => d.trim()).filter(Boolean);
+  if (cleanExtraDirs.length > 0) {
+    lines.push('', '## 关联参考目录');
+    for (const dir of cleanExtraDirs) lines.push(`- \`${dir}\``);
+  }
+
+  const roleAssignees = (handoffDefaults?.roleAssignees || []).filter((r) => r.value?.trim());
+  lines.push('', '## 默认流转接收人与团队分工表（调用 issue_resolve / issue_assign 时使用）');
+  if (handoffDefaults?.resolve?.value) {
+    lines.push(`- 默认「修复」接收人: ${handoffDefaults.resolve.label} (\`${handoffDefaults.resolve.value}\`)`);
+  } else if (issue.openedByAccount) {
+    lines.push(`- 默认「修复」接收人（回退提单人）: ${issue.openedBy || issue.openedByAccount} (\`${issue.openedByAccount}\`)`);
+  }
+  if (handoffDefaults?.assign?.value) {
+    lines.push(`- 默认「指派」兜底接收人: ${handoffDefaults.assign.label} (\`${handoffDefaults.assign.value}\`)`);
+  }
+  if (roleAssignees.length > 0) {
+    for (const r of roleAssignees) {
+      const resp = r.responsibility?.trim() ? ` — ${r.responsibility.trim()}` : '';
+      lines.push(`- **${r.roleLabel}** (\`role=${r.roleKey}\`): ${r.label} (\`${r.value}\`)${resp}`);
+    }
+  }
+
+  lines.push('', '## 执行规范', templateContent.trim());
+
+  if (envProfiles.length > 0) {
+    lines.push(...formatEnvironmentProfiles(envProfiles));
+  }
+
+  if (extraPrompt?.trim()) {
+    lines.push('', '## 补充说明', extraPrompt.trim());
+  }
+
+  return lines.join('\n');
+}
+
+export function buildApprovalResumeMessage(params: {
+  approvalId: string;
+  approved: boolean;
+  approvalToken?: string;
+  actionTitle: string;
+  userNote?: string;
+}): string {
+  if (params.approved && params.approvalToken) {
+    const lines = [
+      `用户已在 Agenti 界面**批准**了你的审批请求（\`${params.approvalId}\`：${params.actionTitle}）。`,
+      `- 一次性审批令牌 \`approvalToken\`: \`${params.approvalToken}\``,
+      '- 请使用该 `approvalToken` 参数继续调用先前被拦截的 Agenti MCP 工具，完成后续发版校验与缺陷流转闭环。',
+    ];
+    if (params.userNote?.trim()) {
+      lines.push(`- 用户补充指示：${params.userNote.trim()}`);
+    }
+    return lines.join('\n');
+  }
+
+  const lines = [
+    `用户已在 Agenti 界面**拒绝**了你的审批请求（\`${params.approvalId}\`：${params.actionTitle}）。`,
+    '- 请不要继续执行被拒绝的写入操作；如用户给出了新的指示，请按新指示调整处理（例如改用 `issue_assign` 转派或修改代码后重新验证）。',
+  ];
+  if (params.userNote?.trim()) {
+    lines.push(`- 用户意见与改向指示：${params.userNote.trim()}`);
+  }
+  return lines.join('\n');
+}

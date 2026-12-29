@@ -1,0 +1,618 @@
+import { app, safeStorage } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DEFAULT_SAFETY_GATES } from '../shared/policy';
+import {
+  createDefaultPromptTemplates,
+  DEFAULT_PROMPT_TEMPLATE_ID,
+  FULL_AUTO_MCP_TEMPLATE,
+} from '../shared/promptDefaults';
+import type {
+  AgentConfig,
+  AppConfig,
+  ApprovalRecord,
+  DeliveryTask,
+  IssueItem,
+  IssueSourceConfig,
+  IssueUserOption,
+  LegacyMigrationSummary,
+  LogEntry,
+  ParkedIssueInfo,
+  ProjectEnvProfile,
+  RoleAssigneeEntry,
+  ServerConnectionConfig,
+  TaskDeploymentRecord,
+  WorkflowPreferences,
+} from '../shared/types';
+import { discoverLegacyConfigFiles, migrateLegacyConfigs } from './legacyMigrator';
+
+const ENC_PREFIX = 'enc:v1:';
+
+type SecretSourceField = keyof Pick<
+  IssueSourceConfig,
+  'password' | 'githubToken' | 'gitlabToken' | 'webhookSecret' | 'restHeadersJson'
+>;
+
+const SECRET_SOURCE_FIELDS: SecretSourceField[] = [
+  'password',
+  'githubToken',
+  'gitlabToken',
+  'webhookSecret',
+  'restHeadersJson',
+];
+
+function canUseSafeStorage(): boolean {
+  try {
+    return typeof safeStorage?.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable();
+  } catch {
+    return false;
+  }
+}
+
+function encryptSecret(value?: string): string | undefined {
+  if (!value || value.startsWith(ENC_PREFIX) || !canUseSafeStorage()) return value;
+  try {
+    return `${ENC_PREFIX}${safeStorage.encryptString(value).toString('base64')}`;
+  } catch {
+    return value;
+  }
+}
+
+function decryptSecret(value?: string): string {
+  if (!value) return '';
+  if (!value.startsWith(ENC_PREFIX)) return value;
+  if (!canUseSafeStorage()) return '';
+  try {
+    return safeStorage.decryptString(Buffer.from(value.slice(ENC_PREFIX.length), 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+export function createDefaultAgents(): AgentConfig[] {
+  return [
+    {
+      id: 'agent-t3',
+      name: 'T3 Code',
+      kind: 't3',
+      enabled: true,
+      cliPath: '',
+      model: '',
+      t3Provider: '',
+    },
+    {
+      id: 'agent-codex',
+      name: 'OpenAI Codex',
+      kind: 'codex',
+      enabled: true,
+      cliPath: '',
+      model: '',
+      codexSandbox: 'workspace-write',
+    },
+    {
+      id: 'agent-antigravity',
+      name: 'Antigravity',
+      kind: 'antigravity',
+      enabled: true,
+      cliPath: '',
+      model: '',
+      agyMode: 'accept-edits',
+    },
+    {
+      id: 'agent-codebuddy',
+      name: 'CodeBuddy CLI',
+      kind: 'codebuddy',
+      enabled: true,
+      cliPath: '',
+      model: '',
+      codebuddyPermissionMode: 'acceptEdits',
+    },
+    {
+      id: 'agent-claude',
+      name: 'Claude Code',
+      kind: 'claude',
+      enabled: true,
+      cliPath: '',
+      model: '',
+      claudePermissionMode: 'acceptEdits',
+    },
+  ];
+}
+
+export function createDefaultWorkflowPrefs(): WorkflowPreferences {
+  return {
+    savedContacts: [],
+    recentBySource: {},
+    lastBuildBySource: {},
+    defaultResolveAssigneeBySource: {},
+    defaultAssignAssigneeBySource: {},
+    roleAssigneesBySource: {},
+    lastConsumed: '',
+    preferWebResolveBySource: {},
+  };
+}
+
+export function createDefaultConfig(): AppConfig {
+  return {
+    sources: [],
+    agents: createDefaultAgents(),
+    defaultAgentId: 'agent-codex',
+    servers: [],
+    services: [],
+    rules: [],
+    environments: [],
+    policy: {
+      allowAutonomousExecution: false,
+      defaultAutonomyLevel: 'approve-before-release',
+      gates: { ...DEFAULT_SAFETY_GATES },
+    },
+    monitor: {
+      enabled: false,
+      pollIntervalMinutes: 5,
+      notifyOnAdded: true,
+      notifyOnStatusChange: true,
+    },
+    webhook: {
+      enabled: false,
+      port: 19886,
+    },
+    mcp: {
+      enabled: true,
+      preferredPort: 0,
+      autoSyncBridge: true,
+    },
+    toast: {
+      durationSeconds: 60,
+      playSound: true,
+      notifyOnTaskFinished: true,
+      notifyOnApprovalRequired: true,
+    },
+    dispatch: {
+      defaultRepoPath: '',
+      extraRepoPaths: [],
+      defaultMode: 'worktree-fix',
+      maxConcurrent: 2,
+      defaultWorktreeBase: 'HEAD',
+      defaultPromptTemplate: FULL_AUTO_MCP_TEMPLATE,
+      promptTemplates: createDefaultPromptTemplates(),
+      defaultPromptTemplateId: DEFAULT_PROMPT_TEMPLATE_ID,
+    },
+    app: {
+      theme: 'system',
+      openAtLogin: false,
+      minimizeToTray: true,
+    },
+  };
+}
+
+function decryptSource(s: IssueSourceConfig): IssueSourceConfig {
+  const next = { ...s };
+  for (const k of SECRET_SOURCE_FIELDS) {
+    if (typeof next[k] === 'string' && next[k]) {
+      next[k] = decryptSecret(next[k]);
+    }
+  }
+  return next;
+}
+
+function encryptSource(s: IssueSourceConfig): IssueSourceConfig {
+  const next = { ...s };
+  for (const k of SECRET_SOURCE_FIELDS) {
+    if (typeof next[k] === 'string' && next[k]) {
+      next[k] = encryptSecret(next[k]);
+    }
+  }
+  return next;
+}
+
+function decryptServer(s: ServerConnectionConfig): ServerConnectionConfig {
+  return {
+    ...s,
+    password: s.password ? decryptSecret(s.password) : undefined,
+    privateKeyPassphrase: s.privateKeyPassphrase ? decryptSecret(s.privateKeyPassphrase) : undefined,
+  };
+}
+
+function encryptServer(s: ServerConnectionConfig): ServerConnectionConfig {
+  return {
+    ...s,
+    password: s.password ? encryptSecret(s.password) : undefined,
+    privateKeyPassphrase: s.privateKeyPassphrase ? encryptSecret(s.privateKeyPassphrase) : undefined,
+  };
+}
+
+function decryptEnvProfile(p: ProjectEnvProfile): ProjectEnvProfile {
+  return {
+    ...p,
+    databases: (p.databases || []).map((db) => ({
+      ...db,
+      password: db.password ? decryptSecret(db.password) : '',
+      connectionUrl: db.connectionUrl ? decryptSecret(db.connectionUrl) : '',
+    })),
+    envVars: (p.envVars || []).map((v) => ({
+      ...v,
+      value: v.value ? decryptSecret(v.value) : '',
+    })),
+  };
+}
+
+function encryptEnvProfile(p: ProjectEnvProfile): ProjectEnvProfile {
+  return {
+    ...p,
+    databases: (p.databases || []).map((db) => ({
+      ...db,
+      password: db.password ? encryptSecret(db.password) : '',
+      connectionUrl: db.connectionUrl ? encryptSecret(db.connectionUrl) : '',
+    })),
+    envVars: (p.envVars || []).map((v) => ({
+      ...v,
+      value: v.value && v.secret ? encryptSecret(v.value) || '' : v.value,
+    })),
+  };
+}
+
+interface PersistedData {
+  version: number;
+  config: AppConfig;
+  issues: Record<string, IssueItem>;
+  parkedIssues: Record<string, ParkedIssueInfo>;
+  workflowPrefs: WorkflowPreferences;
+  baselinedSources: string[];
+  tasks: DeliveryTask[];
+  approvals: ApprovalRecord[];
+  recentDeployments: TaskDeploymentRecord[];
+  logs: LogEntry[];
+}
+
+export class AppStore {
+  private readonly userDir: string;
+  private readonly dataFile: string;
+  private data: PersistedData;
+
+  constructor(customUserDir?: string) {
+    this.userDir = customUserDir || app.getPath('userData');
+    fs.mkdirSync(this.userDir, { recursive: true });
+    this.dataFile = path.join(this.userDir, 'agenti-data.json');
+    this.data = this.load();
+  }
+
+  getUserDataDir(): string {
+    return this.userDir;
+  }
+
+  private mergeConfig(raw: any): AppConfig {
+    const def = createDefaultConfig();
+    if (!raw || typeof raw !== 'object') return def;
+    return {
+      sources: Array.isArray(raw.sources) ? raw.sources.map(decryptSource) : def.sources,
+      agents: Array.isArray(raw.agents) && raw.agents.length > 0 ? raw.agents : def.agents,
+      defaultAgentId: typeof raw.defaultAgentId === 'string' && raw.defaultAgentId ? raw.defaultAgentId : def.defaultAgentId,
+      servers: Array.isArray(raw.servers) ? raw.servers.map(decryptServer) : def.servers,
+      services: Array.isArray(raw.services) ? raw.services : def.services,
+      rules: Array.isArray(raw.rules) ? raw.rules : def.rules,
+      environments: Array.isArray(raw.environments) ? raw.environments.map(decryptEnvProfile) : def.environments,
+      policy: {
+        ...def.policy,
+        ...(raw.policy || {}),
+        gates: { ...def.policy.gates, ...(raw.policy?.gates || {}) },
+      },
+      monitor: { ...def.monitor, ...(raw.monitor || {}) },
+      webhook: { ...def.webhook, ...(raw.webhook || {}) },
+      mcp: { ...def.mcp, ...(raw.mcp || {}) },
+      toast: { ...def.toast, ...(raw.toast || {}) },
+      dispatch: {
+        ...def.dispatch,
+        ...(raw.dispatch || {}),
+        promptTemplates:
+          Array.isArray(raw.dispatch?.promptTemplates) && raw.dispatch.promptTemplates.length > 0
+            ? raw.dispatch.promptTemplates
+            : def.dispatch.promptTemplates,
+      },
+      app: { ...def.app, ...(raw.app || {}) },
+    };
+  }
+
+  private load(): PersistedData {
+    try {
+      if (fs.existsSync(this.dataFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.dataFile, 'utf8'));
+        return {
+          version: 1,
+          config: this.mergeConfig(parsed.config),
+          issues: parsed.issues && typeof parsed.issues === 'object' ? parsed.issues : {},
+          parkedIssues: parsed.parkedIssues && typeof parsed.parkedIssues === 'object' ? parsed.parkedIssues : {},
+          workflowPrefs: {
+            ...createDefaultWorkflowPrefs(),
+            ...(parsed.workflowPrefs || {}),
+          },
+          baselinedSources: Array.isArray(parsed.baselinedSources) ? parsed.baselinedSources : [],
+          tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+          approvals: Array.isArray(parsed.approvals) ? parsed.approvals : [],
+          recentDeployments: Array.isArray(parsed.recentDeployments) ? parsed.recentDeployments.slice(0, 100) : [],
+          logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 300) : [],
+        };
+      }
+    } catch {
+      // Fallback to clean defaults on corrupt file
+    }
+    return {
+      version: 1,
+      config: createDefaultConfig(),
+      issues: {},
+      parkedIssues: {},
+      workflowPrefs: createDefaultWorkflowPrefs(),
+      baselinedSources: [],
+      tasks: [],
+      approvals: [],
+      recentDeployments: [],
+      logs: [],
+    };
+  }
+
+  private persist(): void {
+    const diskData: PersistedData = {
+      ...this.data,
+      config: {
+        ...this.data.config,
+        sources: this.data.config.sources.map(encryptSource),
+        servers: this.data.config.servers.map(encryptServer),
+        environments: this.data.config.environments.map(encryptEnvProfile),
+      },
+    };
+    const tmp = `${this.dataFile}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(diskData, null, 2), 'utf8');
+    fs.renameSync(tmp, this.dataFile);
+  }
+
+  getConfig(): AppConfig {
+    return this.data.config;
+  }
+
+  saveConfig(next: AppConfig): AppConfig {
+    this.data.config = this.mergeConfig(next);
+    this.persist();
+    return this.data.config;
+  }
+
+  importFromLegacyApps(): { ok: boolean; summary?: LegacyMigrationSummary; error?: string } {
+    const files = discoverLegacyConfigFiles();
+    if (!files.bugpilotPath && !files.deployPath) {
+      return { ok: false, error: '未在当前用户目录发现已有的 BugPilot 或 Deploy 配置文件' };
+    }
+    let bpRaw: any;
+    let dpRaw: any;
+    if (files.bugpilotPath) {
+      bpRaw = JSON.parse(fs.readFileSync(files.bugpilotPath, 'utf8'));
+    }
+    if (files.deployPath) {
+      dpRaw = JSON.parse(fs.readFileSync(files.deployPath, 'utf8'));
+    }
+
+    const migrated = migrateLegacyConfigs({
+      currentConfig: this.data.config,
+      currentWorkflowPrefs: this.data.workflowPrefs,
+      bugpilotRaw: bpRaw,
+      deployRaw: dpRaw,
+      decryptSecret: (val, fmt) => {
+        if (!val || !canUseSafeStorage()) return '';
+        try {
+          if (fmt === 'bugpilot' && val.startsWith(ENC_PREFIX)) {
+            return safeStorage.decryptString(Buffer.from(val.slice(ENC_PREFIX.length), 'base64'));
+          }
+          if (fmt === 'deploy') {
+            return safeStorage.decryptString(Buffer.from(val, 'base64'));
+          }
+          return val;
+        } catch {
+          return '';
+        }
+      },
+    });
+
+    this.data.config = migrated.config;
+    this.data.workflowPrefs = migrated.workflowPrefs;
+    this.persist();
+    this.addLog(
+      'success',
+      'system',
+      `已完成旧配置迁移：来源 ${migrated.summary.importedSources}、服务器 ${migrated.summary.importedServers}、服务 ${migrated.summary.importedServices}、路由 ${migrated.summary.importedRules}、分工 ${migrated.summary.importedRoleEntries}`,
+    );
+    return { ok: true, summary: migrated.summary };
+  }
+
+  // ---- Issues & Parking ----
+  getIssuesMap(): Record<string, IssueItem> {
+    return this.data.issues;
+  }
+
+  getIssuesList(): IssueItem[] {
+    return Object.values(this.data.issues).sort((a, b) => (b.openedDate || '').localeCompare(a.openedDate || ''));
+  }
+
+  getIssue(key: string): IssueItem | undefined {
+    return this.data.issues[key];
+  }
+
+  replaceIssuesForSource(sourceId: string, items: IssueItem[]): void {
+    for (const k of Object.keys(this.data.issues)) {
+      if (this.data.issues[k].sourceId === sourceId) delete this.data.issues[k];
+    }
+    for (const item of items) {
+      this.data.issues[item.key] = item;
+    }
+    this.persist();
+  }
+
+  upsertIssue(item: IssueItem): void {
+    this.data.issues[item.key] = item;
+    this.persist();
+  }
+
+  isSourceBaselined(sourceId: string): boolean {
+    return this.data.baselinedSources.includes(sourceId);
+  }
+
+  markSourceBaselined(sourceId: string): void {
+    if (!this.data.baselinedSources.includes(sourceId)) {
+      this.data.baselinedSources.push(sourceId);
+      this.persist();
+    }
+  }
+
+  getParkedIssues(): Record<string, ParkedIssueInfo> {
+    return this.data.parkedIssues;
+  }
+
+  parkIssue(issueKey: string, note?: string, resumeAt?: string | null): ParkedIssueInfo {
+    const info: ParkedIssueInfo = {
+      issueKey,
+      parkedAt: new Date().toISOString(),
+      ...(note?.trim() ? { note: note.trim() } : {}),
+      ...(resumeAt ? { resumeAt } : {}),
+    };
+    this.data.parkedIssues[issueKey] = info;
+    this.persist();
+    return info;
+  }
+
+  unparkIssue(issueKey: string): boolean {
+    if (!this.data.parkedIssues[issueKey]) return false;
+    delete this.data.parkedIssues[issueKey];
+    this.persist();
+    return true;
+  }
+
+  // ---- Workflow Prefs ----
+  getWorkflowPrefs(): WorkflowPreferences {
+    return this.data.workflowPrefs;
+  }
+
+  isPreferWebResolve(sourceId: string): boolean {
+    return Boolean(this.data.workflowPrefs.preferWebResolveBySource?.[sourceId]);
+  }
+
+  markPreferWebResolve(sourceId: string): void {
+    if (!sourceId) return;
+    if (!this.data.workflowPrefs.preferWebResolveBySource) {
+      this.data.workflowPrefs.preferWebResolveBySource = {};
+    }
+    if (!this.data.workflowPrefs.preferWebResolveBySource[sourceId]) {
+      this.data.workflowPrefs.preferWebResolveBySource[sourceId] = true;
+      this.persist();
+    }
+  }
+
+  recordRecentHandoff(sourceId: string, contact?: IssueUserOption, build?: string, consumed?: number): void {
+    if (contact?.value) {
+      const list = (this.data.workflowPrefs.recentBySource[sourceId] || []).filter(
+        (u) => u.value !== contact.value,
+      );
+      list.unshift(contact);
+      this.data.workflowPrefs.recentBySource[sourceId] = list.slice(0, 8);
+    }
+    if (build?.trim()) {
+      this.data.workflowPrefs.lastBuildBySource[sourceId] = build.trim();
+    }
+    if (typeof consumed === 'number' && Number.isFinite(consumed)) {
+      this.data.workflowPrefs.lastConsumed = String(consumed);
+    }
+    this.persist();
+  }
+
+  getRoleAssignees(sourceId: string): RoleAssigneeEntry[] {
+    return this.data.workflowPrefs.roleAssigneesBySource?.[sourceId] || [];
+  }
+
+  // ---- Tasks ----
+  getTasks(): DeliveryTask[] {
+    return this.data.tasks;
+  }
+
+  getTask(taskId: string): DeliveryTask | undefined {
+    return this.data.tasks.find((t) => t.id === taskId);
+  }
+
+  upsertTask(task: DeliveryTask): void {
+    const idx = this.data.tasks.findIndex((t) => t.id === task.id);
+    if (idx >= 0) {
+      this.data.tasks[idx] = task;
+    } else {
+      this.data.tasks.unshift(task);
+    }
+    if (this.data.tasks.length > 200) {
+      this.data.tasks = this.data.tasks.slice(0, 200);
+    }
+    this.persist();
+  }
+
+  deleteTask(taskId: string): void {
+    this.data.tasks = this.data.tasks.filter((t) => t.id !== taskId);
+    this.persist();
+  }
+
+  // ---- Approvals ----
+  getApprovals(): ApprovalRecord[] {
+    return this.data.approvals;
+  }
+
+  getApproval(approvalId: string): ApprovalRecord | undefined {
+    return this.data.approvals.find((a) => a.id === approvalId);
+  }
+
+  upsertApproval(record: ApprovalRecord): void {
+    const idx = this.data.approvals.findIndex((a) => a.id === record.id);
+    if (idx >= 0) {
+      this.data.approvals[idx] = record;
+    } else {
+      this.data.approvals.unshift(record);
+    }
+    if (this.data.approvals.length > 200) {
+      this.data.approvals = this.data.approvals.slice(0, 200);
+    }
+    this.persist();
+  }
+
+  // ---- Deployments ----
+  getRecentDeployments(): TaskDeploymentRecord[] {
+    return this.data.recentDeployments;
+  }
+
+  upsertDeployment(record: TaskDeploymentRecord): void {
+    const idx = this.data.recentDeployments.findIndex((d) => d.id === record.id);
+    if (idx >= 0) {
+      this.data.recentDeployments[idx] = record;
+    } else {
+      this.data.recentDeployments.unshift(record);
+    }
+    if (this.data.recentDeployments.length > 100) {
+      this.data.recentDeployments = this.data.recentDeployments.slice(0, 100);
+    }
+    this.persist();
+  }
+
+  // ---- Logs ----
+  getLogs(): LogEntry[] {
+    return this.data.logs;
+  }
+
+  addLog(level: LogEntry['level'], source: LogEntry['source'], message: string): LogEntry {
+    const entry: LogEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      time: new Date().toLocaleString('zh-CN', { hour12: false }),
+      level,
+      source,
+      message,
+    };
+    this.data.logs.unshift(entry);
+    if (this.data.logs.length > 300) {
+      this.data.logs = this.data.logs.slice(0, 300);
+    }
+    this.persist();
+    return entry;
+  }
+
+  clearLogs(): void {
+    this.data.logs = [];
+    this.persist();
+  }
+}

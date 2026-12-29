@@ -1,0 +1,1047 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { isIssueOpen } from '../shared/issueFilters';
+import { resolveEffectiveGates, shouldAutoTriggerRule } from '../shared/policy';
+import { resolveEffectivePromptTemplate } from '../shared/promptDefaults';
+import type {
+  AgentiSnapshot,
+  ApprovalRecord,
+  AutonomyLevel,
+  BackupEntry,
+  DeliveryTask,
+  DeployPlan,
+  DeployResult,
+  DispatchMode,
+  ImpactAnalysisResult,
+  IssueChangeEvent,
+  IssueDetail,
+  IssueHandoffRequest,
+  IssueHandoffResult,
+  IssueItem,
+  IssueWorkflowMeta,
+  MonitorStatus,
+  RoutePolicyRule,
+  ServerConnectionConfig,
+  ServiceAsset,
+  ServiceInspectResult,
+  ServiceRuntimeStatus,
+  TaskDeploymentRecord,
+} from '../shared/types';
+import {
+  getInstalledBridgeScriptPath,
+  syncBridgeToStableUserDir,
+} from './agent-runtime/mcpRegistrar';
+import {
+  buildApprovalResumeMessage,
+  buildDeliveryPrompt,
+  matchProjectEnvironments,
+} from './agent-runtime/prompt';
+import {
+  checkRepoGitPreflight,
+  isAbortError,
+  resolveEffectiveAgentModel,
+  runAgentFollowUp,
+  runAgentStart,
+} from './agent-runtime/runner';
+import { configureMediaCacheDir, SourceManager } from './issue-sources/sourceManager';
+import { AgentiMcpServer, type AgentiMcpBackend } from './mcp/mcpServer';
+import { PolicyGateRuntime } from './mcp/policyGate';
+import { analyzeWorkspaceImpact } from './release-engine/impactAnalyzer';
+import { ReleaseEngine } from './release-engine/releaseEngine';
+import { AppStore } from './store';
+import { WebhookServer } from './webhookServer';
+
+export interface OrchestratorCallbacks {
+  onStateUpdated: (snapshot: AgentiSnapshot) => void;
+  onApprovalRequested?: (approval: ApprovalRecord) => void;
+}
+
+export class AgentiOrchestrator {
+  readonly sourceManager = new SourceManager();
+  readonly releaseEngine = new ReleaseEngine();
+  readonly webhookServer = new WebhookServer();
+  readonly policyGate: PolicyGateRuntime;
+  readonly mcpServer: AgentiMcpServer;
+
+  private timer: NodeJS.Timeout | null = null;
+  private checking = false;
+  private lastCheckAt: string | null = null;
+  private lastError: string | null = null;
+  private activeCount = 0;
+  private queue: Array<() => Promise<void>> = [];
+  private abortControllers = new Map<string, AbortController>();
+  private bridgeScriptPath = getInstalledBridgeScriptPath();
+
+  constructor(
+    private readonly store: AppStore,
+    private readonly cb: OrchestratorCallbacks,
+    private readonly devRepoRoot: string,
+  ) {
+    configureMediaCacheDir(this.store.getUserDataDir());
+    this.policyGate = new PolicyGateRuntime({
+      onApprovalChanged: (record) => {
+        this.store.upsertApproval(record);
+        if (record.status === 'pending') {
+          this.cb.onApprovalRequested?.(record);
+        }
+        this.emitState();
+      },
+    });
+    this.policyGate.hydrateRecords(this.store.getApprovals());
+    this.mcpServer = new AgentiMcpServer(this.createMcpBackend(), this.policyGate);
+  }
+
+  async init(): Promise<void> {
+    const cfg = this.store.getConfig();
+    if (cfg.mcp.autoSyncBridge) {
+      const synced = syncBridgeToStableUserDir(this.devRepoRoot);
+      this.bridgeScriptPath = synced.bridgeScriptPath;
+      if (synced.ok) {
+        this.store.addLog('info', 'mcp', `已同步 MCP 桥接脚本至 ${synced.bridgeScriptPath}`);
+      }
+    }
+    if (cfg.mcp.enabled) {
+      await this.mcpServer.start({
+        userDataDir: this.store.getUserDataDir(),
+        preferredPort: cfg.mcp.preferredPort,
+        bridgeScriptPath: this.bridgeScriptPath,
+      });
+    }
+    if (cfg.webhook.enabled) {
+      await this.startWebhook();
+    }
+    if (cfg.monitor.enabled) {
+      this.startMonitorTimer();
+    }
+    this.emitState();
+  }
+
+  async shutdown(): Promise<void> {
+    this.stopMonitorTimer();
+    this.webhookServer.stop();
+    await this.mcpServer.stop();
+    for (const ctrl of this.abortControllers.values()) {
+      ctrl.abort();
+    }
+    this.abortControllers.clear();
+  }
+
+  getBridgeScriptPath(): string {
+    return this.bridgeScriptPath;
+  }
+
+  getStatus(): MonitorStatus {
+    return {
+      running: this.timer !== null,
+      checking: this.checking,
+      lastCheckAt: this.lastCheckAt,
+      lastError: this.lastError,
+      issueCount: this.store.getIssuesList().length,
+      activeDispatchCount: this.activeCount,
+      queuedDispatchCount: this.queue.length,
+      pendingApprovalCount: this.policyGate.getPendingCount(),
+      activeReleaseCount: this.releaseEngine.getActiveReleaseCount(),
+      webhookListening: this.webhookServer.isListening(),
+      webhookUrl: this.webhookServer.getUrl(),
+      mcpListening: this.mcpServer.isListening(),
+      mcpUrl: this.mcpServer.getUrl(),
+    };
+  }
+
+  getSnapshot(): AgentiSnapshot {
+    return {
+      config: this.store.getConfig(),
+      issues: this.store.getIssuesList(),
+      parkedIssues: this.store.getParkedIssues(),
+      workflowPrefs: this.store.getWorkflowPrefs(),
+      tasks: this.store.getTasks(),
+      approvals: this.policyGate.listApprovals(),
+      recentDeployments: this.store.getRecentDeployments(),
+      logs: this.store.getLogs(),
+      status: this.getStatus(),
+    };
+  }
+
+  emitState(): void {
+    this.cb.onStateUpdated(this.getSnapshot());
+  }
+
+  private startWebhook(): Promise<void> {
+    const cfg = this.store.getConfig();
+    return this.webhookServer.start(cfg.webhook.port, {
+      getSources: () => this.store.getConfig().sources,
+      onIssueReceived: (issue) => {
+        this.store.upsertIssue(issue);
+        this.store.addLog('info', 'webhook', `收到 Webhook 缺陷 #${issue.externalId} ${issue.title}`);
+        void this.handleNewIssueAutoTrigger(issue);
+        this.emitState();
+      },
+      onLog: (level, msg) => {
+        this.store.addLog(level, 'webhook', msg);
+        this.emitState();
+      },
+    });
+  }
+
+  startMonitorTimer(): void {
+    this.stopMonitorTimer();
+    const cfg = this.store.getConfig();
+    const intervalMs = Math.max(1, Number(cfg.monitor.pollIntervalMinutes) || 5) * 60_000;
+    this.timer = setInterval(() => {
+      void this.checkNow();
+    }, intervalMs);
+    this.emitState();
+  }
+
+  stopMonitorTimer(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+      this.emitState();
+    }
+  }
+
+  toggleMonitor(enabled: boolean): MonitorStatus {
+    const cfg = this.store.getConfig();
+    cfg.monitor.enabled = enabled;
+    this.store.saveConfig(cfg);
+    if (enabled) {
+      this.startMonitorTimer();
+      void this.checkNow();
+    } else {
+      this.stopMonitorTimer();
+    }
+    return this.getStatus();
+  }
+
+  async checkNow(): Promise<{ ok: boolean; issueCount?: number; changes?: number; error?: string }> {
+    if (this.checking) {
+      return { ok: true, issueCount: this.store.getIssuesList().length, changes: 0 };
+    }
+    this.checking = true;
+    this.lastError = null;
+    this.emitState();
+
+    try {
+      const cfg = this.store.getConfig();
+      const pollSources = cfg.sources.filter((s) => s.enabled && s.kind !== 'webhook');
+      const events: IssueChangeEvent[] = [];
+
+      for (const source of pollSources) {
+        try {
+          const prevMap = new Map(
+            this.store
+              .getIssuesList()
+              .filter((i) => i.sourceId === source.id)
+              .map((i) => [i.key, i]),
+          );
+          const fresh = await this.sourceManager.fetchIssues(source);
+          const isBaselined = this.store.isSourceBaselined(source.id);
+          this.store.replaceIssuesForSource(source.id, fresh);
+
+          if (!isBaselined) {
+            this.store.markSourceBaselined(source.id);
+          } else {
+            for (const item of fresh) {
+              const prev = prevMap.get(item.key);
+              if (!prev) {
+                events.push({ type: 'added', issue: item });
+                void this.handleNewIssueAutoTrigger(item);
+              } else if (prev.status !== item.status) {
+                events.push({
+                  type: 'status-changed',
+                  issue: item,
+                  fromStatus: prev.status,
+                  toStatus: item.status,
+                });
+              }
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.lastError = `${source.name}: ${msg}`;
+          this.store.addLog('error', 'source', `拉取来源「${source.name}」失败: ${msg}`);
+        }
+      }
+
+      this.lastCheckAt = new Date().toISOString();
+      const issueCount = this.store.getIssuesList().length;
+      this.store.addLog('info', 'monitor', `同步完成：当前 ${issueCount} 条缺陷，变化 ${events.length} 条`);
+      return { ok: true, issueCount, changes: events.length };
+    } finally {
+      this.checking = false;
+      this.emitState();
+    }
+  }
+
+  matchRuleForIssue(issue: IssueItem): RoutePolicyRule | undefined {
+    const cfg = this.store.getConfig();
+    const haystack = [
+      issue.title,
+      issue.projectName,
+      issue.moduleTitle || '',
+      ...(issue.labels || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    for (const rule of cfg.rules) {
+      if (!rule.enabled) continue;
+      if (rule.sourceId && rule.sourceId !== issue.sourceId) continue;
+      const kws = (rule.keywords || '')
+        .split(/[,，\n]/)
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+      if (kws.length === 0 || kws.some((kw) => haystack.includes(kw))) {
+        return rule;
+      }
+    }
+    return undefined;
+  }
+
+  private async handleNewIssueAutoTrigger(issue: IssueItem): Promise<void> {
+    if (!isIssueOpen(issue)) return;
+    const cfg = this.store.getConfig();
+    const rule = this.matchRuleForIssue(issue);
+    if (!shouldAutoTriggerRule(cfg.policy.allowAutonomousExecution, rule)) return;
+    await this.dispatchIssue({ issueKey: issue.key, ruleId: rule!.id });
+  }
+
+  resolveIssueByRef(ref: string): { issue?: IssueItem; error?: string } {
+    const raw = (ref || '').trim();
+    if (!raw) return { error: '请提供缺陷 key 或编号' };
+    const direct = this.store.getIssue(raw);
+    if (direct) return { issue: direct };
+
+    const shortId = raw.replace(/^#/, '').trim();
+    const matches = this.store.getIssuesList().filter((i) => i.externalId === shortId);
+    if (matches.length === 1) return { issue: matches[0] };
+    if (matches.length > 1) {
+      return {
+        error: `编号 #${shortId} 在多个缺陷来源中存在重号，请使用完整 issueKey: ${matches.map((m) => m.key).join(', ')}`,
+      };
+    }
+    return { error: `未找到缺陷: ${raw}` };
+  }
+
+  async getIssueDetail(issueKey: string): Promise<IssueDetail> {
+    const issue = this.store.getIssue(issueKey);
+    if (!issue) throw new Error(`未找到缺陷: ${issueKey}`);
+    const source = this.store.getConfig().sources.find((s) => s.id === issue.sourceId);
+    if (!source) throw new Error(`未找到来源配置: ${issue.sourceId}`);
+    return this.sourceManager.fetchIssueDetail(source, issue);
+  }
+
+  async getIssueWorkflowMeta(issueKey: string, taskId?: string): Promise<IssueWorkflowMeta> {
+    const issue = this.store.getIssue(issueKey);
+    if (!issue) throw new Error(`未找到缺陷: ${issueKey}`);
+    const source = this.store.getConfig().sources.find((s) => s.id === issue.sourceId);
+    if (!source) throw new Error(`未找到来源配置: ${issue.sourceId}`);
+    const meta = await this.sourceManager.fetchWorkflowMeta(source, issue);
+    const prefs = this.store.getWorkflowPrefs();
+    meta.defaultResolveAssignee = prefs.defaultResolveAssigneeBySource?.[source.id]?.value;
+    meta.defaultResolveLabel = prefs.defaultResolveAssigneeBySource?.[source.id]?.label;
+    meta.defaultAssignAssignee = prefs.defaultAssignAssigneeBySource?.[source.id]?.value;
+    meta.defaultAssignLabel = prefs.defaultAssignAssigneeBySource?.[source.id]?.label;
+    meta.roleAssignees = prefs.roleAssigneesBySource?.[source.id] || [];
+    const task = taskId ? this.store.getTask(taskId) : undefined;
+    const workDir = task?.workDir || task?.repoPath;
+    if (workDir) {
+      meta.gitPreflight = await checkRepoGitPreflight(workDir);
+    }
+    return meta;
+  }
+
+  async handoffIssue(req: IssueHandoffRequest): Promise<IssueHandoffResult> {
+    const issue = this.store.getIssue(req.issueKey);
+    if (!issue) return { ok: false, error: `未找到缺陷: ${req.issueKey}` };
+    const source = this.store.getConfig().sources.find((s) => s.id === issue.sourceId);
+    if (!source) return { ok: false, error: `未找到来源配置: ${issue.sourceId}` };
+
+    const preferWebResolve = this.store.isPreferWebResolve(source.id);
+    const result = await this.sourceManager.handoffIssue(source, issue, req, { preferWebResolve });
+    if (result.ok) {
+      if (result.usedWebFormFallback) {
+        this.store.markPreferWebResolve(source.id);
+      }
+      if (req.assignedTo) {
+        this.store.recordRecentHandoff(
+          source.id,
+          {
+            value: req.assignedTo,
+            label: req.assignedToLabel || req.assignedTo,
+            account: req.assignedTo,
+          },
+          req.resolvedBuild,
+          req.consumed,
+        );
+      }
+      this.store.addLog('success', 'source', `缺陷 #${issue.externalId} ${req.action} 流转成功`);
+      if (req.taskId) {
+        const task = this.store.getTask(req.taskId);
+        if (task) {
+          task.messages.push({
+            role: 'system',
+            text: `✅ 已通过 Agenti MCP 完成 #${issue.externalId} 的「${req.action === 'resolve' ? '修复' : '指派'}」流转：${result.message || '成功'}`,
+            createdAt: new Date().toISOString(),
+          });
+          task.updatedAt = new Date().toISOString();
+          this.store.upsertTask(task);
+        }
+      }
+      this.emitState();
+    }
+    return result;
+  }
+
+  async dispatchIssue(params: {
+    issueKey: string;
+    ruleId?: string;
+    agentId?: string;
+    primaryServiceId?: string;
+    repoPath?: string;
+    extraRepoPaths?: string[];
+    mode?: DispatchMode;
+    autonomyLevel?: AutonomyLevel;
+    baseBranch?: string;
+    promptTemplateId?: string;
+    extraPrompt?: string;
+  }): Promise<{ ok: boolean; task?: DeliveryTask; error?: string }> {
+    const issue = this.store.getIssue(params.issueKey);
+    if (!issue) return { ok: false, error: `未找到缺陷: ${params.issueKey}` };
+
+    const cfg = this.store.getConfig();
+    const rule =
+      (params.ruleId ? cfg.rules.find((r) => r.id === params.ruleId) : undefined) ||
+      this.matchRuleForIssue(issue);
+
+    const primaryServiceId = params.primaryServiceId || rule?.primaryServiceId || '';
+    const primaryService = primaryServiceId
+      ? cfg.services.find((s) => s.id === primaryServiceId)
+      : undefined;
+    const relatedServiceIds = rule?.relatedServiceIds || [];
+
+    const repoPath =
+      params.repoPath?.trim() ||
+      primaryService?.build.repoPath?.trim() ||
+      rule?.repoPath?.trim() ||
+      cfg.dispatch.defaultRepoPath?.trim() ||
+      '';
+    if (!repoPath) {
+      return { ok: false, error: '未指定代码仓库路径，也未命中绑定了服务资产的路由规则' };
+    }
+
+    const extraRepoPaths = Array.from(
+      new Set(
+        [
+          ...(params.extraRepoPaths || []),
+          ...(rule?.extraRepoPaths || []),
+          ...relatedServiceIds
+            .map((id) => cfg.services.find((s) => s.id === id)?.build.repoPath || '')
+            .filter(Boolean),
+          ...(cfg.dispatch.extraRepoPaths || []),
+        ]
+          .map((p) => p.trim())
+          .filter((p) => p && path.resolve(p).toLowerCase() !== path.resolve(repoPath).toLowerCase()),
+      ),
+    );
+
+    const agentId = params.agentId || rule?.agentId || cfg.defaultAgentId;
+    const agent = cfg.agents.find((a) => a.id === agentId) || cfg.agents[0];
+    if (!agent) return { ok: false, error: '未配置可用的 AI 执行器' };
+
+    const mode: DispatchMode = params.mode || rule?.workMode || cfg.dispatch.defaultMode;
+    const autonomyLevel: AutonomyLevel =
+      params.autonomyLevel ||
+      rule?.autonomyLevel ||
+      (mode === 'analyze-only' ? 'analyze-only' : cfg.policy.defaultAutonomyLevel);
+    const tpl = resolveEffectivePromptTemplate(cfg.dispatch, params.promptTemplateId || rule?.promptTemplateId);
+    const baseBranch = params.baseBranch || rule?.baseBranch || cfg.dispatch.defaultWorktreeBase || 'HEAD';
+    const branchName = mode === 'worktree-fix' ? `fix/issue-${issue.externalId}` : undefined;
+    const nowIso = new Date().toISOString();
+
+    const task: DeliveryTask = {
+      id: `task-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+      issueKey: issue.key,
+      externalId: issue.externalId,
+      sourceId: issue.sourceId,
+      sourceName: issue.sourceName,
+      sourceKind: issue.sourceKind,
+      issueTitle: issue.title,
+      issueUrl: issue.webUrl,
+      agentId: agent.id,
+      agentName: agent.name,
+      agentKind: agent.kind,
+      model: resolveEffectiveAgentModel(agent) || undefined,
+      reasoningEffort: agent.reasoningEffort,
+      ruleId: rule?.id,
+      ruleName: rule?.name,
+      promptTemplateId: tpl.id,
+      promptTemplateName: tpl.name,
+      primaryServiceId: primaryService?.id,
+      relatedServiceIds,
+      repoPath,
+      extraRepoPaths,
+      mode,
+      autonomyLevel,
+      gatesOverride: rule?.gatesOverride,
+      baseBranch,
+      branchName,
+      status: 'queued',
+      phase: 'queued',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      messages: [],
+      deployments: [],
+      deployRetries: 0,
+    };
+
+    this.store.upsertTask(task);
+    this.emitState();
+
+    this.enqueueTask(async () => {
+      await this.runTaskInitial(task, agent, tpl.content, params.extraPrompt || rule?.extraPrompt);
+    });
+
+    return { ok: true, task };
+  }
+
+  private enqueueTask(job: () => Promise<void>): void {
+    const maxConcurrent = Math.max(1, Number(this.store.getConfig().dispatch.maxConcurrent) || 2);
+    if (this.activeCount < maxConcurrent) {
+      this.activeCount += 1;
+      void job().finally(() => {
+        this.activeCount = Math.max(0, this.activeCount - 1);
+        const next = this.queue.shift();
+        if (next) this.enqueueTask(next);
+        this.emitState();
+      });
+    } else {
+      this.queue.push(job);
+      this.emitState();
+    }
+  }
+
+  private buildAgentMcpEnv(task: DeliveryTask): Record<string, string> {
+    const env: Record<string, string> = {
+      AGENTI_TASK_ID: task.id,
+      AGENTI_ISSUE_KEY: task.issueKey,
+    };
+    const runtimeFile = this.mcpServer.getRuntimeFilePath();
+    if (runtimeFile) env.AGENTI_MCP_RUNTIME_FILE = runtimeFile;
+    return env;
+  }
+
+  private async runTaskInitial(
+    task: DeliveryTask,
+    agent: NonNullable<ReturnType<AppStore['getConfig']>['agents'][number]>,
+    templateContent: string,
+    extraPrompt?: string,
+  ): Promise<void> {
+    const ctrl = new AbortController();
+    this.abortControllers.set(task.id, ctrl);
+    const startMs = Date.now();
+    task.status = 'running';
+    task.phase = 'investigating';
+    task.runStartedAt = new Date(startMs).toISOString();
+    task.updatedAt = task.runStartedAt;
+    this.store.upsertTask(task);
+    this.emitState();
+
+    try {
+      const detail = await this.getIssueDetail(task.issueKey);
+      const cfg = this.store.getConfig();
+      const prefs = this.store.getWorkflowPrefs();
+      const gates = resolveEffectiveGates(cfg.policy.gates, task.gatesOverride);
+
+      const relatedIds = new Set(
+        [task.primaryServiceId, ...(task.relatedServiceIds || [])].filter(Boolean) as string[],
+      );
+      const services = cfg.services.filter((s) => s.enabled !== false && (relatedIds.size === 0 || relatedIds.has(s.id)));
+      const explicitEnvIds = services.flatMap((s) => s.envProfileIds || []);
+      const envProfiles = matchProjectEnvironments(
+        cfg.environments,
+        task.repoPath,
+        task.extraRepoPaths,
+        explicitEnvIds,
+      );
+
+      const prompt = buildDeliveryPrompt({
+        taskId: task.id,
+        issue: detail,
+        mode: task.mode,
+        autonomyLevel: task.autonomyLevel,
+        gates,
+        templateContent,
+        services,
+        extraDirs: task.extraRepoPaths,
+        envProfiles,
+        handoffDefaults: {
+          resolve: prefs.defaultResolveAssigneeBySource?.[task.sourceId],
+          assign: prefs.defaultAssignAssigneeBySource?.[task.sourceId],
+          roleAssignees: prefs.roleAssigneesBySource?.[task.sourceId] || [],
+        },
+        extraPrompt,
+      });
+
+      const res = await runAgentStart({
+        agent,
+        repoPath: task.repoPath,
+        extraDirs: task.extraRepoPaths,
+        mode: task.mode,
+        baseBranch: task.baseBranch,
+        branchName: task.branchName,
+        issue: detail,
+        prompt,
+        extraEnv: this.buildAgentMcpEnv(task),
+        mcpBridgeScriptPath: this.bridgeScriptPath,
+        signal: ctrl.signal,
+        onProgress: (rawSnippet, streamingText, streamingSteps) => {
+          task.rawLog = rawSnippet;
+          if (streamingText !== undefined) task.streamingText = streamingText;
+          if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
+          task.updatedAt = new Date().toISOString();
+          this.emitState();
+        },
+      });
+
+      const durationMs = Date.now() - startMs;
+      task.sessionId = res.sessionId || task.sessionId;
+      task.workDir = res.workDir;
+      task.lastDurationMs = durationMs;
+      task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+      task.streamingText = undefined;
+      task.streamingSteps = undefined;
+      task.rawLog = res.rawLog;
+      task.summary = res.summary;
+      if (res.assistantText) {
+        task.messages.push({
+          role: 'assistant',
+          text: res.assistantText,
+          createdAt: new Date().toISOString(),
+          steps: res.steps,
+          meta: {
+            agentName: agent.name,
+            agentKind: agent.kind,
+            model: task.model,
+            reasoningEffort: task.reasoningEffort,
+            mode: task.mode,
+            durationMs,
+          },
+        });
+      }
+
+      // Preserve waiting_approval phase if MCP PolicyGate parked this task during the turn
+      const hasPendingApproval = this.policyGate
+        .listApprovals()
+        .some((a) => a.taskId === task.id && a.status === 'pending');
+
+      if (hasPendingApproval) {
+        task.status = 'waiting_approval';
+        task.phase = 'waiting_approval';
+      } else {
+        task.status = res.status;
+        task.phase = res.status === 'completed' ? 'completed' : 'investigating';
+      }
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+    } catch (err) {
+      if (isAbortError(err)) {
+        task.status = 'stopped';
+        task.phase = 'stopped';
+      } else {
+        task.status = 'failed';
+        task.phase = 'failed';
+        task.error = err instanceof Error ? err.message : String(err);
+      }
+      task.streamingText = undefined;
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+    } finally {
+      this.abortControllers.delete(task.id);
+      this.emitState();
+    }
+  }
+
+  /**
+   * User approves a pending ApprovalRecord -> mints scoped one-time token & automatically resumes agent session.
+   */
+  async approveRequest(approvalId: string, userNote?: string): Promise<{ ok: boolean; error?: string }> {
+    const res = this.policyGate.approve(approvalId, userNote);
+    if (!res.ok || !res.record || !res.token) {
+      return { ok: false, error: res.error || '批准失败' };
+    }
+    this.store.addLog('success', 'approval', `人工已批准审批 ${approvalId} (${res.record.title})`);
+    await this.resumeTaskAfterApproval(res.record, true, res.token, userNote);
+    return { ok: true };
+  }
+
+  /**
+   * User rejects a pending ApprovalRecord -> automatically resumes agent session with redirect feedback.
+   */
+  async rejectRequest(approvalId: string, userNote?: string): Promise<{ ok: boolean; error?: string }> {
+    const res = this.policyGate.reject(approvalId, userNote);
+    if (!res.ok || !res.record) {
+      return { ok: false, error: res.error || '拒绝失败' };
+    }
+    this.store.addLog('warn', 'approval', `人工已拒绝审批 ${approvalId} (${res.record.title})`);
+    await this.resumeTaskAfterApproval(res.record, false, undefined, userNote);
+    return { ok: true };
+  }
+
+  private async resumeTaskAfterApproval(
+    approval: ApprovalRecord,
+    approved: boolean,
+    token: string | undefined,
+    userNote?: string,
+  ): Promise<void> {
+    const task = this.store.getTask(approval.taskId);
+    if (!task) return;
+    const cfg = this.store.getConfig();
+    const agent = cfg.agents.find((a) => a.id === task.agentId);
+    if (!agent || !task.sessionId) {
+      task.messages.push({
+        role: 'system',
+        text: approved
+          ? `已批准 ${approval.id}（令牌已签发，但当前任务无有效 sessionId 无法自动续聊）`
+          : `已拒绝 ${approval.id}${userNote ? `：${userNote}` : ''}`,
+        createdAt: new Date().toISOString(),
+      });
+      this.store.upsertTask(task);
+      this.emitState();
+      return;
+    }
+
+    const resumeMessage = buildApprovalResumeMessage({
+      approvalId: approval.id,
+      approved,
+      approvalToken: token,
+      actionTitle: approval.title,
+      userNote,
+    });
+
+    task.messages.push({
+      role: 'system',
+      text: approved
+        ? `✅ 已批准「${approval.title}」${userNote ? `（补充意见：${userNote}）` : ''}，正在自动唤醒 ${agent.name} 继续执行...`
+        : `🛑 已拒绝「${approval.title}」${userNote ? `（意见：${userNote}）` : ''}，正在通知 ${agent.name} 调整方案...`,
+      createdAt: new Date().toISOString(),
+    });
+    task.status = 'running';
+    task.phase = 'investigating';
+    task.updatedAt = new Date().toISOString();
+    this.store.upsertTask(task);
+    this.emitState();
+
+    this.enqueueTask(async () => {
+      const ctrl = new AbortController();
+      this.abortControllers.set(task.id, ctrl);
+      const startMs = Date.now();
+      try {
+        const out = await runAgentFollowUp({
+          agent,
+          sessionId: task.sessionId!,
+          workDir: task.workDir || task.repoPath,
+          extraDirs: task.extraRepoPaths,
+          mode: task.mode,
+          message: resumeMessage,
+          extraEnv: this.buildAgentMcpEnv(task),
+          mcpBridgeScriptPath: this.bridgeScriptPath,
+          signal: ctrl.signal,
+          onProgress: (rawSnippet, streamingText, streamingSteps) => {
+            task.rawLog = rawSnippet;
+            if (streamingText !== undefined) task.streamingText = streamingText;
+            if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
+            this.emitState();
+          },
+        });
+        const durationMs = Date.now() - startMs;
+        task.lastDurationMs = durationMs;
+        task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+        task.streamingText = undefined;
+        task.streamingSteps = undefined;
+        if (out.assistantText) {
+          task.messages.push({
+            role: 'assistant',
+            text: out.assistantText,
+            createdAt: new Date().toISOString(),
+            steps: out.steps,
+            meta: {
+              agentName: agent.name,
+              agentKind: agent.kind,
+              model: task.model,
+              reasoningEffort: task.reasoningEffort,
+              mode: task.mode,
+              durationMs,
+            },
+          });
+        }
+        const stillWaiting = this.policyGate
+          .listApprovals()
+          .some((a) => a.taskId === task.id && a.status === 'pending');
+        task.status = stillWaiting ? 'waiting_approval' : out.status;
+        task.phase = stillWaiting
+          ? 'waiting_approval'
+          : out.status === 'completed'
+            ? 'completed'
+            : 'investigating';
+      } catch (err) {
+        task.status = isAbortError(err) ? 'stopped' : 'failed';
+        task.phase = task.status;
+        if (!isAbortError(err)) task.error = err instanceof Error ? err.message : String(err);
+      } finally {
+        task.updatedAt = new Date().toISOString();
+        this.store.upsertTask(task);
+        this.abortControllers.delete(task.id);
+        this.emitState();
+      }
+    });
+  }
+
+  // ---- Release Operations ----
+  private findServerForService(service: ServiceAsset): ServerConnectionConfig | undefined {
+    if (!service.deploy?.serverId) return undefined;
+    return this.store.getConfig().servers.find((s) => s.id === service.deploy?.serverId);
+  }
+
+  async inspectService(service: ServiceAsset): Promise<ServiceInspectResult> {
+    return this.releaseEngine.inspectService(service);
+  }
+
+  async dryRunDeploy(service: ServiceAsset): Promise<DeployPlan> {
+    return this.releaseEngine.dryRun(service, this.findServerForService(service));
+  }
+
+  async runDeploy(params: {
+    service: ServiceAsset;
+    taskId?: string;
+    skipBuild?: boolean;
+    skipHealthCheck?: boolean;
+    installLocally?: boolean;
+  }): Promise<DeployResult> {
+    const { service, taskId } = params;
+    const server = this.findServerForService(service);
+    const recId = `dep-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+    const record: TaskDeploymentRecord = {
+      id: recId,
+      taskId,
+      serviceId: service.id,
+      serviceName: service.name,
+      stack: service.stack,
+      action: 'deploy',
+      status: 'running',
+      steps: [],
+      startedAt: new Date().toISOString(),
+    };
+    this.store.upsertDeployment(record);
+
+    const task = taskId ? this.store.getTask(taskId) : undefined;
+    if (task) {
+      task.phase = 'deploying';
+      task.deployments.unshift(record);
+      this.store.upsertTask(task);
+    }
+    this.emitState();
+
+    const result = await this.releaseEngine.deployService(service, server, {
+      skipBuild: params.skipBuild,
+      skipHealthCheck: params.skipHealthCheck,
+      installLocally: params.installLocally,
+      onQueued: () => {
+        record.status = 'queued';
+        this.store.upsertDeployment(record);
+        this.emitState();
+      },
+      onSteps: (steps) => {
+        record.status = 'running';
+        record.steps = steps;
+        this.store.upsertDeployment(record);
+        if (task) {
+          const tDep = task.deployments.find((d) => d.id === recId);
+          if (tDep) tDep.steps = steps;
+        }
+        this.emitState();
+      },
+    });
+
+    record.status = result.ok ? 'success' : 'failed';
+    record.steps = result.steps;
+    record.backupName = result.backupName;
+    record.summary = result.summary;
+    record.tailLog = result.tailLog;
+    record.finishedAt = new Date().toISOString();
+    this.store.upsertDeployment(record);
+    this.store.addLog(
+      result.ok ? 'success' : 'error',
+      'release',
+      `[${service.name}] ${result.summary}`,
+    );
+
+    if (task) {
+      const tDep = task.deployments.find((d) => d.id === recId);
+      if (tDep) Object.assign(tDep, record);
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+    }
+    this.emitState();
+    return result;
+  }
+
+  async checkServiceStatus(service: ServiceAsset): Promise<ServiceRuntimeStatus> {
+    const server = this.findServerForService(service);
+    if (!server) throw new Error(`未找到服务 ${service.name} 关联的服务器配置`);
+    return this.releaseEngine.checkStatus(service, server);
+  }
+
+  async fetchServiceLogs(service: ServiceAsset, lines = 120): Promise<string> {
+    const server = this.findServerForService(service);
+    if (!server) throw new Error(`未找到服务 ${service.name} 关联的服务器配置`);
+    return this.releaseEngine.fetchLogs(service, server, lines);
+  }
+
+  async listServiceBackups(service: ServiceAsset): Promise<BackupEntry[]> {
+    const server = this.findServerForService(service);
+    if (!server) throw new Error(`未找到服务 ${service.name} 关联的服务器配置`);
+    return this.releaseEngine.listBackups(service, server);
+  }
+
+  async rollbackService(params: {
+    service: ServiceAsset;
+    backupName?: string;
+    latest?: boolean;
+    taskId?: string;
+  }): Promise<DeployResult> {
+    const server = this.findServerForService(params.service);
+    if (!server) {
+      return {
+        ok: false,
+        serviceId: params.service.id,
+        serviceName: params.service.name,
+        action: 'rollback',
+        summary: `未找到服务 ${params.service.name} 关联的服务器配置`,
+        steps: [],
+      };
+    }
+    const backups = await this.releaseEngine.listBackups(params.service, server);
+    if (backups.length === 0) {
+      return {
+        ok: false,
+        serviceId: params.service.id,
+        serviceName: params.service.name,
+        action: 'rollback',
+        summary: `服务 ${params.service.name} 在远端暂无可用历史备份`,
+        steps: [],
+      };
+    }
+    const target = params.latest
+      ? backups[0]
+      : backups.find((b) => b.name === params.backupName);
+    if (!target) {
+      return {
+        ok: false,
+        serviceId: params.service.id,
+        serviceName: params.service.name,
+        action: 'rollback',
+        summary: `未找到指定备份: ${params.backupName}`,
+        steps: [],
+      };
+    }
+    return this.releaseEngine.rollbackService(params.service, server, target);
+  }
+
+  async detectImpact(params: {
+    serviceIds?: string[];
+    isWorktree?: boolean;
+  }): Promise<ImpactAnalysisResult> {
+    return analyzeWorkspaceImpact({
+      services: this.store.getConfig().services,
+      scopeServiceIds: params.serviceIds,
+      isUnmergedWorktree: params.isWorktree,
+    });
+  }
+
+  private createMcpBackend(): AgentiMcpBackend {
+    return {
+      getConfig: () => this.store.getConfig(),
+      getWorkflowPrefs: () => this.store.getWorkflowPrefs(),
+      getTask: (taskId) => this.store.getTask(taskId),
+      updateTaskImpact: (taskId, impact) => {
+        const task = this.store.getTask(taskId);
+        if (task) {
+          task.impact = impact;
+          task.updatedAt = new Date().toISOString();
+          this.store.upsertTask(task);
+          this.emitState();
+        }
+      },
+      markTaskWaitingApproval: (taskId, approval) => {
+        const task = this.store.getTask(taskId);
+        if (task) {
+          task.status = 'waiting_approval';
+          task.phase = 'waiting_approval';
+          task.updatedAt = new Date().toISOString();
+          this.store.upsertTask(task);
+          this.emitState();
+        }
+        this.store.addLog('warn', 'approval', `任务 ${taskId} 等待人工审批: ${approval.title}`);
+      },
+      incrementTaskDeployRetries: (taskId) => {
+        const task = this.store.getTask(taskId);
+        if (!task) return 0;
+        task.deployRetries = (task.deployRetries || 0) + 1;
+        this.store.upsertTask(task);
+        return task.deployRetries;
+      },
+      listIssues: (filters) => {
+        const parked = this.store.getParkedIssues();
+        const q = (filters.query || '').trim().toLowerCase();
+        return this.store.getIssuesList().filter((item) => {
+          if (filters.sourceId && item.sourceId !== filters.sourceId) return false;
+          if (filters.parkedOnly && !parked[item.key]) return false;
+          if (filters.status) {
+            if (item.status.toLowerCase() !== filters.status.toLowerCase()) return false;
+          } else if (!filters.includeClosed && !isIssueOpen(item)) {
+            return false;
+          }
+          if (filters.priority && item.priority.toLowerCase() !== filters.priority.toLowerCase()) {
+            return false;
+          }
+          if (!q) return true;
+          return (
+            item.externalId.toLowerCase().includes(q) ||
+            item.title.toLowerCase().includes(q) ||
+            item.assignee.toLowerCase().includes(q) ||
+            (item.moduleTitle || '').toLowerCase().includes(q)
+          );
+        });
+      },
+      resolveIssueByRef: (ref) => this.resolveIssueByRef(ref),
+      getIssueDetail: (key) => this.getIssueDetail(key),
+      getIssueWorkflowMeta: (key, taskId) => this.getIssueWorkflowMeta(key, taskId),
+      parkIssue: async (key, park, note, resumeAt) => {
+        if (park) {
+          this.store.parkIssue(key, note, resumeAt);
+          this.emitState();
+          return { ok: true, message: `已挂起缺陷 ${key}` };
+        }
+        this.store.unparkIssue(key);
+        this.emitState();
+        return { ok: true, message: `已恢复缺陷 ${key}` };
+      },
+      handoffIssue: (req) => this.handoffIssue(req),
+      gitPreflight: (workDir) => checkRepoGitPreflight(workDir),
+      inspectService: (svc) => this.inspectService(svc),
+      dryRunDeploy: (svc) => this.dryRunDeploy(svc),
+      runDeploy: (p) => this.runDeploy(p),
+      checkServiceStatus: (svc) => this.checkServiceStatus(svc),
+      fetchServiceLogs: (svc, lines) => this.fetchServiceLogs(svc, lines),
+      listServiceBackups: (svc) => this.listServiceBackups(svc),
+      rollbackService: (p) => this.rollbackService(p),
+      isServiceBusy: (svc) => this.releaseEngine.isTargetBusy(svc),
+      onLog: (level, message) => {
+        this.store.addLog(level, 'mcp', message);
+        this.emitState();
+      },
+    };
+  }
+}

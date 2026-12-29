@@ -1,0 +1,36 @@
+appId: com.local.agenti
+productName: Agenti
+copyright: Copyright © 2026 Agenti
+afterPack: scripts/after-pack.cjs
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - assets/**/*
+  - package.json
+extraResources:
+  - from: mcp-bridge
+    to: mcp-bridge
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/icon.ico
+  artifactName: Agenti-Setup-${version}.${ext}
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Agenti
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  installerLanguages:
+    - zh_CN
+  language: "2052"
+  runAfterFinish: true
