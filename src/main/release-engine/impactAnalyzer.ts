@@ -309,6 +309,10 @@ export interface AnalyzeImpactParams {
   scopeServiceIds?: string[];
   /** Optional explicit changed files map by repoPath (great for deterministic unit tests or dry-run) */
   changedFilesByRepo?: Record<string, string[]>;
+  /** Optional mapping from configured service repoPath -> active task worktree directory */
+  repoPathOverrides?: Record<string, string>;
+  /** Optional base branch ref (e.g. main/develop) to detect branch commits on worktree or post-push branches */
+  fallbackBaseRef?: string;
   /** Flag when caller is running in an unmerged worktree branch */
   isUnmergedWorktree?: boolean;
 }
@@ -322,10 +326,30 @@ export async function analyzeWorkspaceImpact(
   params: AnalyzeImpactParams,
 ): Promise<ImpactAnalysisResult> {
   const enabledServices = params.services.filter((s) => s.enabled !== false);
-  const serviceById = new Map(enabledServices.map((s) => [s.id, s]));
-  const allEdges = buildServiceDependencyGraph(enabledServices);
+  const overrideMap = new Map<string, string>();
+  if (params.repoPathOverrides) {
+    for (const [origRepo, overrideDir] of Object.entries(params.repoPathOverrides)) {
+      if (origRepo?.trim() && overrideDir?.trim()) {
+        overrideMap.set(normalizePathKey(origRepo), overrideDir.trim());
+      }
+    }
+  }
 
-  // Collect changed files per unique repoPath
+  const effectiveServices: ServiceAsset[] = enabledServices.map((svc) => {
+    const rp = (svc.build.repoPath || '').trim();
+    if (!rp) return svc;
+    const mapped = overrideMap.get(normalizePathKey(rp));
+    if (!mapped) return svc;
+    return {
+      ...svc,
+      build: { ...svc.build, repoPath: mapped },
+    };
+  });
+
+  const serviceById = new Map(enabledServices.map((s) => [s.id, s]));
+  const allEdges = buildServiceDependencyGraph(effectiveServices);
+
+  // Collect changed files per unique repoPath (using effective worktree paths when overridden)
   const repoToFiles = new Map<string, string[]>();
   const uniqueRepos = new Map<string, string>();
   const scopedIds =
@@ -333,7 +357,7 @@ export async function analyzeWorkspaceImpact(
       ? new Set(params.scopeServiceIds)
       : null;
 
-  for (const svc of enabledServices) {
+  for (const svc of effectiveServices) {
     const rp = (svc.build.repoPath || '').trim();
     if (!rp) continue;
     const key = normalizePathKey(rp);
@@ -342,18 +366,27 @@ export async function analyzeWorkspaceImpact(
 
   if (params.changedFilesByRepo) {
     for (const [rp, files] of Object.entries(params.changedFilesByRepo)) {
-      repoToFiles.set(
-        normalizePathKey(rp),
-        Array.from(new Set(files.map((f) => f.replace(/\\/g, '/').trim()).filter(Boolean))),
+      const normKey = normalizePathKey(rp);
+      const mapped = overrideMap.get(normKey);
+      const cleanList = Array.from(
+        new Set(files.map((f) => f.replace(/\\/g, '/').trim()).filter(Boolean)),
       );
+      repoToFiles.set(normKey, cleanList);
+      if (mapped) repoToFiles.set(normalizePathKey(mapped), cleanList);
     }
   } else {
     await Promise.all(
       Array.from(uniqueRepos.entries()).map(async ([key, rp]) => {
         if (!fs.existsSync(rp)) return;
-        const git = await inspectGitRepo(rp);
+        const git = await inspectGitRepo(rp, { fallbackBaseRef: params.fallbackBaseRef });
         if (!git.isGitRepo) return;
-        const merged = Array.from(new Set([...git.dirtyFiles, ...git.unpushedFiles]));
+        const merged = Array.from(
+          new Set([
+            ...git.dirtyFiles,
+            ...git.unpushedFiles,
+            ...(git.committedSinceBaseFiles || []),
+          ]),
+        );
         if (merged.length > 0) repoToFiles.set(key, merged);
       }),
     );
@@ -363,7 +396,7 @@ export async function analyzeWorkspaceImpact(
   const directImpact = new Map<string, string[]>();
   const allChangedFiles: string[] = [];
 
-  for (const svc of enabledServices) {
+  for (const svc of effectiveServices) {
     if (scopedIds && !scopedIds.has(svc.id)) continue;
     const rp = (svc.build.repoPath || '').trim();
     if (!rp) continue;

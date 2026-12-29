@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import { evaluatePolicyGate, type GatedWriteTool } from '../../shared/policy';
+import {
+  evaluatePolicyGate,
+  resolveWriteToolApprovalKind,
+  type GatedWriteTool,
+} from '../../shared/policy';
 import type {
   ApprovalKind,
   ApprovalPreview,
@@ -206,12 +210,19 @@ export class PolicyGateRuntime {
     }
 
     const nowMs = Date.now();
-    const token = `agt_apr_${crypto.randomBytes(24).toString('base64url')}`;
     rec.status = 'approved';
     rec.decidedAt = new Date(nowMs).toISOString();
     rec.expiresAt = new Date(nowMs + this.ttlMs).toISOString();
     if (userNote?.trim()) rec.userNote = userNote.trim();
 
+    // Pure human decision requests (from agent_request_approval) do not bind to a write-tool targetDigest
+    if (rec.kind === 'decision') {
+      rec.consumed = true;
+      this.onApprovalChanged?.({ ...rec });
+      return { ok: true, record: { ...rec } };
+    }
+
+    const token = `agt_apr_${crypto.randomBytes(24).toString('base64url')}`;
     this.tokens.set(rec.id, {
       approvalId: rec.id,
       taskId: rec.taskId,
@@ -277,17 +288,11 @@ export class PolicyGateRuntime {
       tool: params.tool,
       target: params.targetPayloadForDigest,
     });
-    const expectedKind: ApprovalKind =
-      params.tool === 'workspace_commit_push'
-        ? 'git-push'
-        : params.tool === 'deploy_rollback'
-          ? 'rollback'
-          : params.tool === 'deploy_run'
-            ? (params.targetServiceCount ?? 1) >= 2 ||
-              (params.impact?.impactedServices.filter((s) => s.needsDeploy).length ?? 0) >= 2
-              ? 'multi-service-deploy'
-              : 'deploy'
-            : 'handoff';
+    const expectedKind: ApprovalKind = resolveWriteToolApprovalKind({
+      tool: params.tool,
+      targetServiceCount: params.targetServiceCount,
+      impact: params.impact,
+    });
 
     let hasValidApprovalToken = false;
     if (params.approvalToken?.trim()) {

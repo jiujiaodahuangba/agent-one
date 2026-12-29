@@ -47,6 +47,7 @@ export interface AgentiMcpBackend {
   getConfig: () => AppConfig;
   getWorkflowPrefs: () => WorkflowPreferences;
   getTask: (taskId: string) => DeliveryTask | undefined;
+  findActiveTaskForContext?: (hint: { issueKey?: string; repoPath?: string }) => DeliveryTask | undefined;
   updateTaskImpact: (taskId: string, impact: ImpactAnalysisResult) => void;
   markTaskWaitingApproval: (taskId: string, approval: ApprovalRecord) => void;
   incrementTaskDeployRetries: (taskId: string) => number;
@@ -120,6 +121,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         issueKey: { type: 'string', description: '缺陷完整 key 或短编号（如 "10185" 或 "#10185"）' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
       },
       required: ['issueKey'],
     },
@@ -131,6 +133,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         issueKey: { type: 'string', description: '缺陷完整 key 或短编号' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
       },
       required: ['issueKey'],
     },
@@ -145,6 +148,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         park: { type: 'boolean', description: 'true=挂起，false=恢复' },
         note: { type: 'string', description: '挂起备注原因（可选）' },
         resumeAt: { type: 'string', description: '自动恢复时间 ISO 字符串（可选）' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
       },
       required: ['issueKey', 'park'],
     },
@@ -164,6 +168,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         mailto: { type: 'array', items: { type: 'string' }, description: '抄送人账号列表' },
         comment: { type: 'string', description: '清晰结构化的中文修复流转备注' },
         closeIssue: { type: 'boolean', description: 'GitHub/GitLab 解决时是否同时关闭' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['issueKey', 'comment'],
@@ -181,6 +186,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         assignedTo: { type: 'string', description: '直接指定目标账号（若未传 role）' },
         mailto: { type: 'array', items: { type: 'string' }, description: '抄送人账号列表' },
         comment: { type: 'string', description: '清晰的中文转派说明备注' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['issueKey', 'comment'],
@@ -199,6 +205,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
           description: '可选：限定扫描范围的服务 ID 或名称列表，留空扫描全部已启用服务',
         },
         isWorktree: { type: 'boolean', description: '可选：当前是否处于未合并的独立 Worktree 分支' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
       },
     },
   },
@@ -209,6 +216,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         workDir: { type: 'string', description: '本地仓库目录路径（留空默认取当前任务工作区）' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
       },
     },
   },
@@ -227,6 +235,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         },
         message: { type: 'string', description: '清晰的中文或规范 commit message' },
         push: { type: 'boolean', description: '是否提交后推送到远端（默认 true）' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['files', 'message'],
@@ -275,6 +284,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         skipBuild: { type: 'boolean', description: '跳过构建直接使用最新本地产物（默认 false）' },
         skipHealthCheck: { type: 'boolean', description: '跳过健康校验（默认 false）' },
         installLocally: { type: 'boolean', description: '仅本地构建/安装（例如 Maven 公共依赖库 mvn install）' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['service'],
@@ -323,6 +333,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         service: { type: 'string', description: '服务 ID 或名称' },
         latest: { type: 'boolean', description: '回滚至最近一份备份' },
         backupName: { type: 'string', description: '指定备份文件名/版本名' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['service'],
@@ -347,12 +358,45 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         proposedAction: { type: 'string', description: '拟执行的后续操作' },
         proposedAssignee: { type: 'string', description: '拟指派人' },
         proposedComment: { type: 'string', description: '拟写入的流转备注' },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
       },
       required: ['title', 'reason'],
     },
   },
 ];
 
+function isPathInsideOrEqual(targetDir: string, rootDir: string): boolean {
+  const normRoot = path.resolve(rootDir).replace(/[\\/]+$/, '');
+  const normTarget = path.resolve(targetDir).replace(/[\\/]+$/, '');
+  const a = process.platform === 'win32' ? normRoot.toLowerCase() : normRoot;
+  const b = process.platform === 'win32' ? normTarget.toLowerCase() : normTarget;
+  const rel = path.relative(a, b);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isAllowedWorkspaceRepo(
+  targetDir: string,
+  cfg: AppConfig,
+  task?: DeliveryTask,
+): boolean {
+  const candidates: string[] = [
+    task?.workDir || '',
+    task?.repoPath || '',
+    ...(task?.extraRepoPaths || []),
+    cfg.dispatch.defaultRepoPath || '',
+    ...(cfg.dispatch.extraRepoPaths || []),
+    ...cfg.services.map((s) => s.build.repoPath || ''),
+    ...cfg.rules.flatMap((r) => [r.repoPath || '', ...(r.extraRepoPaths || [])]),
+    ...cfg.environments.map((e) => e.repoPath || ''),
+  ].filter((p) => Boolean(p && p.trim()));
+
+  for (const root of candidates) {
+    if (isPathInsideOrEqual(targetDir, root)) return true;
+    const siblingWorktrees = path.join(path.dirname(path.resolve(root)), '.agenti-worktrees');
+    if (isPathInsideOrEqual(targetDir, siblingWorktrees)) return true;
+  }
+  return false;
+}
 function isLoopbackHostHeader(host?: string): boolean {
   if (!host) return true;
   const normalized = host.trim().toLowerCase();
@@ -654,10 +698,41 @@ export class AgentiMcpServer {
     return exact;
   }
 
-  private resolveTaskContext(reqCtx: { taskId?: string; issueKey?: string }, argTaskId?: string) {
+  private resolveTaskContext(
+    reqCtx: { taskId?: string; issueKey?: string },
+    args: Record<string, any>,
+  ) {
     const cfg = this.backend.getConfig();
-    const taskId = (argTaskId || reqCtx.taskId || 'external-mcp-client').trim();
-    const task = reqCtx.taskId || argTaskId ? this.backend.getTask(taskId) : undefined;
+    const explicitTaskId = (
+      (typeof args.taskId === 'string' ? args.taskId : '') ||
+      reqCtx.taskId ||
+      ''
+    ).trim();
+    let task = explicitTaskId ? this.backend.getTask(explicitTaskId) : undefined;
+
+    if (!task && this.backend.findActiveTaskForContext) {
+      const hintIssue =
+        (typeof args.issueKey === 'string' ? args.issueKey.trim() : '') || reqCtx.issueKey;
+      let hintRepo =
+        (typeof args.repoPath === 'string' ? args.repoPath.trim() : '') ||
+        (typeof args.workDir === 'string' ? args.workDir.trim() : '');
+      if (!hintRepo && typeof args.service === 'string' && args.service.trim()) {
+        const svc = cfg.services.find(
+          (s) =>
+            s.id.toLowerCase() === args.service.trim().toLowerCase() ||
+            s.name.toLowerCase() === args.service.trim().toLowerCase(),
+        );
+        if (svc?.build.repoPath) hintRepo = svc.build.repoPath;
+      }
+      if (hintIssue || hintRepo) {
+        task = this.backend.findActiveTaskForContext({
+          issueKey: hintIssue || undefined,
+          repoPath: hintRepo || undefined,
+        });
+      }
+    }
+
+    const taskId = task?.id || explicitTaskId || 'external-mcp-client';
     const autonomyLevel: AutonomyLevel = task?.autonomyLevel || cfg.policy.defaultAutonomyLevel;
     const gates = resolveEffectiveGates(cfg.policy.gates, task?.gatesOverride);
     return { cfg, taskId, task, autonomyLevel, gates };
@@ -668,10 +743,7 @@ export class AgentiMcpServer {
     args: Record<string, any>,
     reqCtx: { taskId?: string; issueKey?: string },
   ): Promise<{ payload: Record<string, unknown>; isError?: boolean }> {
-    const { cfg, taskId, task, autonomyLevel, gates } = this.resolveTaskContext(
-      reqCtx,
-      typeof args.taskId === 'string' ? args.taskId : undefined,
-    );
+    const { cfg, taskId, task, autonomyLevel, gates } = this.resolveTaskContext(reqCtx, args);
 
     switch (name) {
       case 'agent_get_context': {
@@ -967,9 +1039,18 @@ export class AgentiMcpServer {
             ? args.isWorktree
             : task?.mode === 'worktree-fix';
 
+        const repoPathOverrides =
+          task?.workDir &&
+          task.repoPath &&
+          path.resolve(task.workDir).toLowerCase() !== path.resolve(task.repoPath).toLowerCase()
+            ? { [task.repoPath]: task.workDir }
+            : undefined;
+
         const impact = await analyzeWorkspaceImpact({
           services: cfg.services,
           scopeServiceIds: scopeIds,
+          repoPathOverrides,
+          fallbackBaseRef: task?.baseBranch,
           isUnmergedWorktree: isWorktree,
         });
         if (task) this.backend.updateTaskImpact(task.id, impact);
@@ -980,6 +1061,12 @@ export class AgentiMcpServer {
         const workDir = String(args.workDir || task?.workDir || task?.repoPath || '').trim();
         if (!workDir) {
           return { payload: { ok: false, error: '未指定 workDir 且当前任务无绑定仓库' }, isError: true };
+        }
+        if (!isAllowedWorkspaceRepo(workDir, cfg, task)) {
+          return {
+            payload: { ok: false, error: `目录不在 Agenti 已注册的工作区白名单内: ${workDir}` },
+            isError: true,
+          };
         }
         const preflight = await this.backend.gitPreflight(workDir);
         return { payload: { ok: true, preflight } };
@@ -994,6 +1081,12 @@ export class AgentiMcpServer {
         if (!repoPath || files.length === 0 || !message) {
           return {
             payload: { ok: false, error: 'workspace_commit_push 需要有效的 repoPath、非空 files[] 与 message' },
+            isError: true,
+          };
+        }
+        if (!isAllowedWorkspaceRepo(repoPath, cfg, task)) {
+          return {
+            payload: { ok: false, error: `拒绝提交未在 Agenti 注册的外部目录: ${repoPath}` },
             isError: true,
           };
         }
@@ -1133,7 +1226,6 @@ export class AgentiMcpServer {
           };
         }
 
-        if (task) this.backend.incrementTaskDeployRetries(task.id);
         const deployRes = await this.backend.runDeploy({
           service,
           taskId: task?.id,
@@ -1141,7 +1233,73 @@ export class AgentiMcpServer {
           skipHealthCheck,
           installLocally,
         });
-        return { payload: { ...deployRes }, isError: !deployRes.ok };
+
+        if (!deployRes.ok) {
+          const failedRetries = task ? this.backend.incrementTaskDeployRetries(task.id) : 0;
+          if (
+            gates.onDeployFailure === 'auto-rollback' &&
+            !installLocally &&
+            !service.libraryOnly &&
+            service.deploy
+          ) {
+            const autoRollback = await this.backend.rollbackService({
+              service,
+              latest: true,
+              taskId: task?.id,
+            });
+            return {
+              payload: {
+                ...deployRes,
+                failedDeployRetries: failedRetries,
+                failurePolicy: 'auto-rollback',
+                autoRollback,
+              },
+              isError: true,
+            };
+          }
+
+          if (gates.onDeployFailure === 'pause-for-human') {
+            const pauseApproval = this.policyGate.createApprovalRequest({
+              taskId,
+              kind: 'decision',
+              title: `发布失败需人工介入：${service.name}`,
+              reason: `步骤 ${deployRes.failedStep || 'deploy'} 失败：${deployRes.summary}`,
+              targetDigest: computeTargetDigest({
+                kind: 'deploy-failure-pause',
+                serviceId: service.id,
+                failedStep: deployRes.failedStep,
+                failedRetries,
+              }),
+              preview: {
+                services: [service.name],
+                proposedAction: `处理 ${service.name} 发布失败（重试 / 回滚 / 人工接管）`,
+              },
+            });
+            this.backend.markTaskWaitingApproval(taskId, pauseApproval);
+            return {
+              payload: {
+                ...deployRes,
+                failedDeployRetries: failedRetries,
+                status: 'waiting_approval',
+                approvalId: pauseApproval.id,
+                failurePolicy: 'pause-for-human',
+                instruction: '发布失败已触发人工介入策略，请汇总报错日志并结束本轮等待人工指示。',
+              },
+              isError: true,
+            };
+          }
+
+          return {
+            payload: {
+              ...deployRes,
+              failedDeployRetries: failedRetries,
+              failurePolicy: 'return-logs-to-agent',
+            },
+            isError: true,
+          };
+        }
+
+        return { payload: { ...deployRes }, isError: false };
       }
 
       case 'deploy_status': {
@@ -1221,15 +1379,6 @@ export class AgentiMcpServer {
       }
 
       case 'agent_request_approval': {
-        const validKinds = new Set<ApprovalKind>([
-          'git-push',
-          'deploy',
-          'multi-service-deploy',
-          'handoff',
-          'rollback',
-          'decision',
-        ]);
-        const kind: ApprovalKind = validKinds.has(args.kind) ? args.kind : 'decision';
         const title = String(args.title || '').trim();
         const reason = String(args.reason || '').trim();
         if (!title || !reason) {
@@ -1237,10 +1386,10 @@ export class AgentiMcpServer {
         }
         const approval = this.policyGate.createApprovalRequest({
           taskId,
-          kind,
+          kind: 'decision',
           title,
           reason,
-          targetDigest: computeTargetDigest({ kind, title, reason, services: args.services, files: args.files }),
+          targetDigest: computeTargetDigest({ kind: 'decision', title, reason, services: args.services, files: args.files }),
           preview: {
             services: Array.isArray(args.services) ? args.services.map(String) : undefined,
             files: Array.isArray(args.files) ? args.files.map(String) : undefined,

@@ -1075,6 +1075,7 @@ export interface AgentiApi {
     taskId?: string;
   }) => Promise<{ ok: boolean; meta?: IssueWorkflowMeta; error?: string }>;
   handoffIssue: (params: IssueHandoffRequest) => Promise<IssueHandoffResult>;
+  handoffIssueViaAgent: (params: IssueHandoffRequest) => Promise<IssueHandoffResult>;
   setDefaultWorkflowAssignee: (params: {
     sourceId: string;
     action: IssueHandoffAction;

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ExternalLink, Loader2, Send, UserPlus } from 'lucide-react';
+import { Bot, CheckCircle2, ExternalLink, Loader2, Send, UserPlus } from 'lucide-react';
 import type {
   IssueHandoffAction,
   IssueItem,
@@ -16,6 +16,7 @@ export function IssueHandoffModal({
   workflowPrefs,
   onClose,
   onCompleted,
+  onDispatchedToTask,
 }: {
   issue: IssueItem;
   initialAction: IssueHandoffAction;
@@ -23,6 +24,7 @@ export function IssueHandoffModal({
   workflowPrefs: WorkflowPreferences;
   onClose: () => void;
   onCompleted: (msg: string) => void;
+  onDispatchedToTask?: (taskId: string) => void;
 }) {
   const [action, setAction] = useState<IssueHandoffAction>(initialAction);
   const [meta, setMeta] = useState<IssueWorkflowMeta | null>(null);
@@ -92,10 +94,46 @@ export function IssueHandoffModal({
     return c?.fullLabel || assignedTo;
   }, [assignedTo, meta, chips]);
 
-  const handleSubmit = async () => {
+  const buildPayload = () => ({
+    issueKey: issue.key,
+    taskId,
+    action,
+    assignedTo: assignedTo.trim() || undefined,
+    assignedToLabel: selectedUserLabel || undefined,
+    resolution: action === 'resolve' ? resolution : undefined,
+    resolvedBuild: action === 'resolve' ? resolvedBuild : undefined,
+    consumed: action === 'resolve' && consumed ? Number(consumed) : undefined,
+    closeIssue: action === 'resolve' ? closeIssue : undefined,
+    comment: comment.trim() || undefined,
+  });
+
+  const handleAgentSubmit = async () => {
+    setError('');
+    if (action === 'assign' && !assignedTo.trim()) {
+      setError('请选择或填写目标指派人');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await window.agenti.handoffIssueViaAgent(buildPayload());
+      if (!res.ok) {
+        setError(res.error || '交给 AI 执行流转失败');
+        return;
+      }
+      onCompleted(res.message || `已交给 AI 执行缺陷 #${issue.externalId} 流转`);
+      if (res.taskId && onDispatchedToTask) {
+        onDispatchedToTask(res.taskId);
+      }
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDirectSubmit = async () => {
     setError('');
     if (!comment.trim()) {
-      setError('请填写清晰的流转备注说明');
+      setError('直接提交时请填写流转备注；若希望自动整理排查与发版结论，请点击「交给 AI 修复/指派」');
       return;
     }
     if (action === 'assign' && !assignedTo.trim()) {
@@ -104,18 +142,7 @@ export function IssueHandoffModal({
     }
     setSubmitting(true);
     try {
-      const res = await window.agenti.handoffIssue({
-        issueKey: issue.key,
-        taskId,
-        action,
-        assignedTo: assignedTo.trim() || undefined,
-        assignedToLabel: selectedUserLabel || undefined,
-        resolution: action === 'resolve' ? resolution : undefined,
-        resolvedBuild: action === 'resolve' ? resolvedBuild : undefined,
-        consumed: action === 'resolve' && consumed ? Number(consumed) : undefined,
-        closeIssue: action === 'resolve' ? closeIssue : undefined,
-        comment: comment.trim(),
-      });
+      const res = await window.agenti.handoffIssue(buildPayload());
       if (!res.ok) {
         setError(res.error || '提交失败');
         return;
@@ -152,12 +179,20 @@ export function IssueHandoffModal({
           </button>
           <button
             type="button"
+            className="btn"
+            disabled={submitting || loading}
+            onClick={() => void handleDirectSubmit()}
+          >
+            <Send size={13} /> 直接提交
+          </button>
+          <button
+            type="button"
             className="btn btn-primary"
             disabled={submitting || loading}
-            onClick={() => void handleSubmit()}
+            onClick={() => void handleAgentSubmit()}
           >
-            {submitting ? <Loader2 size={14} /> : <Send size={14} />}
-            {action === 'resolve' ? '提交修复' : '提交指派'}
+            {submitting ? <Loader2 size={14} /> : <Bot size={14} />}
+            {action === 'resolve' ? '交给 AI 修复' : '交给 AI 指派'}
           </button>
         </>
       }
@@ -327,14 +362,16 @@ export function IssueHandoffModal({
           )}
 
           <div className="field">
-            <label className="field-label">流转备注</label>
+            <label className="field-label">
+              流转备注 / 补充要点（交给 AI 时可留空由 AI 自动撰写明确备注；直接提交时必填）
+            </label>
             <textarea
               className="textarea"
               rows={5}
               placeholder={
                 action === 'resolve'
-                  ? '建议写明：问题原因、修复改动、已发布环境与复测步骤...'
-                  : '建议写明：已排查线索、涉及模块与需要同事协助确认的事项...'
+                  ? '可留空由 AI 自动汇总根因、修复改动、已发环境与复测步骤；或补充需提醒测试的要点...'
+                  : '可留空由 AI 自动汇总排查结论与接口线索；或补充需接手同事确认的具体事项...'
               }
               value={comment}
               onChange={(e) => setComment(e.target.value)}

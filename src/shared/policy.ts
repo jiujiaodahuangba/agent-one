@@ -129,11 +129,30 @@ export interface PolicyEvaluationInput {
   isRoleBasedAssign?: boolean;
 }
 
-function mapToolToApprovalKind(tool: GatedWriteTool, multiService: boolean): ApprovalKind {
+function mapToolToApprovalKind(
+  tool: GatedWriteTool,
+  multiServiceOrSharedLib: boolean,
+): ApprovalKind {
   if (tool === 'workspace_commit_push') return 'git-push';
   if (tool === 'deploy_rollback') return 'rollback';
-  if (tool === 'deploy_run') return multiService ? 'multi-service-deploy' : 'deploy';
+  if (tool === 'deploy_run') return multiServiceOrSharedLib ? 'multi-service-deploy' : 'deploy';
   return 'handoff';
+}
+
+export function resolveWriteToolApprovalKind(params: {
+  tool: GatedWriteTool;
+  targetServiceCount?: number;
+  impact?: Pick<ImpactAnalysisResult, 'riskSignals' | 'impactedServices'>;
+}): ApprovalKind {
+  const deployableCount =
+    params.targetServiceCount ??
+    (params.impact ? params.impact.impactedServices.filter((s) => s.needsDeploy).length : 1);
+  const hasSharedLib = Boolean(params.impact?.riskSignals?.includes('shared_library_changed'));
+  const hasMultiSignal = Boolean(params.impact?.riskSignals?.includes('multi_service_impact'));
+  return mapToolToApprovalKind(
+    params.tool,
+    deployableCount >= 2 || hasSharedLib || hasMultiSignal,
+  );
 }
 
 /**
@@ -174,7 +193,12 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
     combinedSignals.add('dependency_cycle');
   }
   const riskSignals = Array.from(combinedSignals);
-  const approvalKind = mapToolToApprovalKind(tool, deployableCount >= 2);
+  const approvalKind = mapToolToApprovalKind(
+    tool,
+    deployableCount >= 2 ||
+      combinedSignals.has('multi_service_impact') ||
+      combinedSignals.has('shared_library_changed'),
+  );
 
   // 1. analyze-only is always a hard deny (even approval tokens cannot bypass read-only mode)
   if (autonomyLevel === 'analyze-only' || workMode === 'analyze-only') {

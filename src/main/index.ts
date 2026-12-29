@@ -1,5 +1,19 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  shell,
+  Tray,
+} from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   AgentConfig,
   AppConfig,
@@ -20,14 +34,153 @@ import {
   getRepoFileDiff,
   listGitBranches,
 } from './agent-runtime/runner';
+import {
+  getLegacyTmpMediaCacheRoot,
+  getMediaCacheRoot,
+} from './issue-sources/sourceManager';
 import { AgentiOrchestrator } from './orchestrator';
 import { AppStore } from './store';
 import { ToastManager } from './toastWindow';
 
+// Support explicit --user-data-dir=<dir> for isolated testing/profiles
+const customUserDataArg = process.argv.find((a) => a.startsWith('--user-data-dir='));
+if (customUserDataArg) {
+  const customDir = customUserDataArg.slice('--user-data-dir='.length).trim();
+  if (customDir) app.setPath('userData', path.resolve(customDir));
+}
+const smokeExitMs = Number(process.env.AGENTI_SMOKE_EXIT_MS || 0);
+
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
 let store: AppStore | null = null;
 let orchestrator: AgentiOrchestrator | null = null;
 const toastManager = new ToastManager();
+
+const BLOCKED_OPEN_EXTS = new Set([
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.vbs',
+  '.vbe',
+  '.js',
+  '.jse',
+  '.mjs',
+  '.cjs',
+  '.msi',
+  '.msp',
+  '.scr',
+  '.com',
+  '.pif',
+  '.sh',
+  '.app',
+  '.lnk',
+  '.url',
+]);
+
+function getAssetIconPath(ext: 'png' | 'ico'): string | null {
+  const candidates = [
+    path.join(__dirname, '..', '..', 'assets', `icon.${ext}`),
+    ...(typeof process.resourcesPath === 'string' && process.resourcesPath
+      ? [path.join(process.resourcesPath, 'assets', `icon.${ext}`)]
+      : []),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function isTrustedSender(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
+  const frameUrl = event.senderFrame?.url || '';
+  if (!frameUrl) return false;
+  if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
+    try {
+      return new URL(frameUrl).origin === new URL(process.env.VITE_DEV_SERVER_URL).origin;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const framePath = path.resolve(fileURLToPath(frameUrl));
+    const distDir = path.resolve(path.join(__dirname, '..', '..', 'dist'));
+    const rel = path.relative(
+      process.platform === 'win32' ? distDir.toLowerCase() : distDir,
+      process.platform === 'win32' ? framePath.toLowerCase() : framePath,
+    );
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  } catch {
+    return false;
+  }
+}
+
+function assertTrustedSender(event: IpcMainInvokeEvent | IpcMainEvent): void {
+  if (!isTrustedSender(event)) {
+    throw new Error('未受信任的 IPC 调用来源');
+  }
+}
+
+function isPathInsideRoot(target: string, root: string): boolean {
+  let resolvedRoot = path.resolve(root);
+  let resolvedTarget = path.resolve(target);
+  try {
+    if (fs.existsSync(resolvedRoot)) resolvedRoot = fs.realpathSync(resolvedRoot);
+  } catch {
+    return false;
+  }
+  try {
+    if (fs.existsSync(resolvedTarget)) resolvedTarget = fs.realpathSync(resolvedTarget);
+  } catch {
+    return false;
+  }
+  const rel = path.relative(
+    process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot,
+    process.platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget,
+  );
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isAllowedOpenPath(targetPath: string): boolean {
+  if (typeof targetPath !== 'string' || !store) return false;
+  const trimmed = targetPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]{1,}:/.test(trimmed)) return false;
+
+  const resolved = path.resolve(trimmed);
+  if (!path.isAbsolute(resolved) || !fs.existsSync(resolved)) return false;
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    return false;
+  }
+  const ext = path.extname(resolved).toLowerCase();
+  if (!stat.isDirectory() && BLOCKED_OPEN_EXTS.has(ext)) return false;
+
+  const cfg = store.getConfig();
+  const allowedRoots = new Set<string>([
+    store.getUserDataDir(),
+    getMediaCacheRoot(),
+    getLegacyTmpMediaCacheRoot(),
+    cfg.dispatch.defaultRepoPath || '',
+    ...(cfg.dispatch.extraRepoPaths || []),
+    ...cfg.services.map((s) => s.build.repoPath || ''),
+    ...cfg.rules.flatMap((r) => [r.repoPath || '', ...(r.extraRepoPaths || [])]),
+    ...cfg.environments.map((e) => e.repoPath || ''),
+    ...store.getTasks().flatMap((t) => [t.workDir || '', t.repoPath || '', ...(t.extraRepoPaths || [])]),
+  ]);
+
+  for (const rawRoot of allowedRoots) {
+    const clean = (rawRoot || '').trim();
+    if (!clean) continue;
+    if (isPathInsideRoot(resolved, clean)) return true;
+    const wtRoot = path.join(path.dirname(path.resolve(clean)), '.agenti-worktrees');
+    if (isPathInsideRoot(resolved, wtRoot)) return true;
+  }
+  return false;
+}
 
 function resolveTheme(mode: AppConfig['app']['theme']): ResolvedTheme {
   if (mode === 'light' || mode === 'dark') return mode;
@@ -52,12 +205,14 @@ function showAndFocusMainWindow(): void {
 }
 
 function createMainWindow(): BrowserWindow {
+  const iconFile = getAssetIconPath(process.platform === 'win32' ? 'ico' : 'png') || getAssetIconPath('png');
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 1020,
     minHeight: 660,
     title: 'Agenti',
+    ...(iconFile ? { icon: iconFile } : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#181a1f' : '#f5f6f8',
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'index.js'),
@@ -67,11 +222,36 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
+      if (url.startsWith(process.env.VITE_DEV_SERVER_URL)) return;
+    }
+    if (url.startsWith('file://')) return;
+    event.preventDefault();
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+  });
+
   if (process.env.VITE_DEV_SERVER_URL) {
     void win.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
     void win.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'));
   }
+
+  win.on('close', (event) => {
+    if (!isQuitting && store?.getConfig().app.minimizeToTray && tray) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
 
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
@@ -79,12 +259,65 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
+function updateTrayMenu(): void {
+  if (!tray || !orchestrator || !store) return;
+  const st = orchestrator.getStatus();
+  const menu = Menu.buildFromTemplate([
+    {
+      label: `Agenti（${st.issueCount} 缺陷 · MCP ${st.mcpListening ? '就绪' : '离线'}）`,
+      enabled: false,
+    },
+    { type: 'separator' },
+    { label: '打开工作台', click: () => showAndFocusMainWindow() },
+    {
+      label: st.checking ? '正在同步缺陷...' : '立即同步全部来源',
+      enabled: !st.checking,
+      click: () => void orchestrator?.checkNow(),
+    },
+    {
+      label: st.running ? '暂停定时监控' : '开启定时监控',
+      click: () => {
+        orchestrator?.toggleMonitor(!st.running);
+        updateTrayMenu();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '退出 Agenti',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  tray.setToolTip(
+    `Agenti — ${st.running ? '监控运行中' : '监控已暂停'} · MCP ${st.mcpListening ? '就绪' : '离线'}`,
+  );
+}
+
+function createTray(): void {
+  if (tray || smokeExitMs > 0) return;
+  const iconPath = getAssetIconPath('png') || getAssetIconPath('ico');
+  if (!iconPath) return;
+  try {
+    const img = nativeImage.createFromPath(iconPath);
+    if (img.isEmpty()) return;
+    tray = new Tray(img.resize({ width: 16, height: 16 }));
+    tray.on('double-click', () => showAndFocusMainWindow());
+    updateTrayMenu();
+  } catch {
+    // ignore tray failure on headless environments
+  }
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle('agenti:getSnapshot', () => orchestrator?.getSnapshot());
   ipcMain.handle('agenti:getResolvedTheme', () =>
     resolveTheme(store?.getConfig().app.theme || 'system'),
   );
-  ipcMain.handle('agenti:saveConfig', (_e, nextConfig: AppConfig) => {
+  ipcMain.handle('agenti:saveConfig', async (e, nextConfig: AppConfig) => {
+    assertTrustedSender(e);
     if (!store) return { ok: false, error: 'Store unavailable' };
     const saved = store.saveConfig(nextConfig);
     if (process.platform === 'win32' || process.platform === 'darwin') {
@@ -94,7 +327,9 @@ function registerIpcHandlers(): void {
         // ignore in unsigned dev builds
       }
     }
+    await orchestrator?.syncRuntimeServicesWithConfig();
     broadcastTheme();
+    updateTrayMenu();
     orchestrator?.emitState();
     return { ok: true, config: saved };
   });
@@ -148,7 +383,14 @@ function registerIpcHandlers(): void {
       }
     },
   );
-  ipcMain.handle('agenti:handoffIssue', (_e, req) => orchestrator!.handoffIssue(req));
+  ipcMain.handle('agenti:handoffIssue', (e, req) => {
+    assertTrustedSender(e);
+    return orchestrator!.handoffIssue(req);
+  });
+  ipcMain.handle('agenti:handoffIssueViaAgent', (e, req) => {
+    assertTrustedSender(e);
+    return orchestrator!.handoffIssueViaAgent(req);
+  });
   ipcMain.handle('agenti:setDefaultWorkflowAssignee', (_e, params) => {
     store!.setDefaultWorkflowAssignee(params.sourceId, params.action, params.contact);
     orchestrator?.emitState();
@@ -339,10 +581,14 @@ function registerIpcHandlers(): void {
   );
 
   // OS Helpers & Logs
-  ipcMain.handle('agenti:openPath', async (_e, targetPath: string) => {
-    if (targetPath?.trim()) await shell.openPath(targetPath.trim());
+  ipcMain.handle('agenti:openPath', async (e, targetPath: string) => {
+    assertTrustedSender(e);
+    if (isAllowedOpenPath(targetPath)) {
+      await shell.openPath(path.resolve(targetPath.trim()));
+    }
   });
-  ipcMain.handle('agenti:openExternal', async (_e, url: string) => {
+  ipcMain.handle('agenti:openExternal', async (e, url: string) => {
+    assertTrustedSender(e);
     if (/^https?:\/\//i.test(url || '')) await shell.openExternal(url);
   });
   ipcMain.handle('agenti:selectFolder', async () => {
@@ -450,12 +696,14 @@ function registerIpcHandlers(): void {
   });
 }
 
-const gotLock = app.requestSingleInstanceLock();
+const gotLock = smokeExitMs > 0 ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
   app.setName('Agenti');
-  app.on('second-instance', () => showAndFocusMainWindow());
+  if (smokeExitMs <= 0) {
+    app.on('second-instance', () => showAndFocusMainWindow());
+  }
 
   void app.whenReady().then(async () => {
     store = new AppStore();
@@ -468,6 +716,7 @@ if (!gotLock) {
       store,
       {
         onStateUpdated: (snapshot) => {
+          updateTrayMenu();
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('agenti:stateUpdated', snapshot);
           }
@@ -545,16 +794,27 @@ if (!gotLock) {
 
     registerIpcHandlers();
     await orchestrator.init();
+    createTray();
     mainWindow = createMainWindow();
+
+    if (smokeExitMs > 0) {
+      setTimeout(() => {
+        isQuitting = true;
+        app.quit();
+      }, smokeExitMs);
+    }
   });
 
   app.on('before-quit', () => {
+    isQuitting = true;
+    tray?.destroy();
+    tray = null;
     toastManager.destroy();
     void orchestrator?.shutdown();
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
+    if (process.platform !== 'darwin' && (isQuitting || !store?.getConfig().app.minimizeToTray || !tray)) {
       app.quit();
     }
   });

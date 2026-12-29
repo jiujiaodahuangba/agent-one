@@ -369,7 +369,45 @@ export class AppStore {
   }
 
   saveConfig(next: AppConfig): AppConfig {
-    this.data.config = this.mergeConfig(next);
+    const prevEndpoints = new Map(
+      this.data.config.sources.map((s) => [
+        s.id,
+        `${s.kind}|${(s.baseUrl || '').trim()}|${(s.webBaseUrl || '').trim()}|${s.productId ?? ''}|${(s.githubRepo || '').trim()}|${(s.gitlabProjectId || '').trim()}`,
+      ]),
+    );
+    const merged = this.mergeConfig(next);
+    const nextSourceIds = new Set(merged.sources.map((s) => s.id));
+
+    for (const s of merged.sources) {
+      const oldSig = prevEndpoints.get(s.id);
+      const newSig = `${s.kind}|${(s.baseUrl || '').trim()}|${(s.webBaseUrl || '').trim()}|${s.productId ?? ''}|${(s.githubRepo || '').trim()}|${(s.gitlabProjectId || '').trim()}`;
+      if (oldSig && oldSig !== newSig) {
+        this.data.baselinedSources = this.data.baselinedSources.filter((id) => id !== s.id);
+        for (const k of Object.keys(this.data.issues)) {
+          if (this.data.issues[k].sourceId === s.id) delete this.data.issues[k];
+        }
+        if (this.data.workflowPrefs.preferWebResolveBySource?.[s.id]) {
+          delete this.data.workflowPrefs.preferWebResolveBySource[s.id];
+        }
+      }
+    }
+
+    // Prune orphaned issues, parked entries, baselines, and prefs of deleted sources
+    for (const k of Object.keys(this.data.issues)) {
+      if (!nextSourceIds.has(this.data.issues[k].sourceId)) delete this.data.issues[k];
+    }
+    for (const k of Object.keys(this.data.parkedIssues)) {
+      const sep = k.indexOf(':');
+      if (sep > 0 && !nextSourceIds.has(k.slice(0, sep))) delete this.data.parkedIssues[k];
+    }
+    if (this.data.workflowPrefs.preferWebResolveBySource) {
+      for (const sid of Object.keys(this.data.workflowPrefs.preferWebResolveBySource)) {
+        if (!nextSourceIds.has(sid)) delete this.data.workflowPrefs.preferWebResolveBySource[sid];
+      }
+    }
+    this.data.baselinedSources = this.data.baselinedSources.filter((id) => nextSourceIds.has(id));
+
+    this.data.config = merged;
     this.persist();
     return this.data.config;
   }
@@ -461,6 +499,30 @@ export class AppStore {
 
   getParkedIssues(): Record<string, ParkedIssueInfo> {
     return this.data.parkedIssues;
+  }
+
+  isIssueParked(issueKey: string, nowMs = Date.now()): boolean {
+    const info = this.data.parkedIssues[issueKey];
+    if (!info) return false;
+    if (info.resumeAt) {
+      const ts = Date.parse(info.resumeAt);
+      if (!Number.isNaN(ts) && ts <= nowMs) return false;
+    }
+    return true;
+  }
+
+  pruneExpiredParkedIssues(nowMs = Date.now()): ParkedIssueInfo[] {
+    const expired: ParkedIssueInfo[] = [];
+    for (const [key, info] of Object.entries(this.data.parkedIssues)) {
+      if (!info.resumeAt) continue;
+      const ts = Date.parse(info.resumeAt);
+      if (!Number.isNaN(ts) && ts <= nowMs) {
+        expired.push(info);
+        delete this.data.parkedIssues[key];
+      }
+    }
+    if (expired.length > 0) this.persist();
+    return expired;
   }
 
   parkIssue(issueKey: string, note?: string, resumeAt?: string | null): ParkedIssueInfo {
@@ -603,8 +665,51 @@ export class AppStore {
   }
 
   clearTasks(): void {
-    this.data.tasks = [];
+    this.data.tasks = this.data.tasks.filter(
+      (t) => t.status === 'running' || t.status === 'queued' || t.status === 'waiting_approval',
+    );
     this.persist();
+  }
+
+  /**
+   * Reconcile orphaned running/queued tasks left over from previous app crash/quit,
+   * while preserving active background T3 Code threads that have a valid sessionId.
+   */
+  reconcileInterruptedTasksOnStartup(): { recoveredCount: number; activeT3TaskIds: string[] } {
+    const activeT3TaskIds: string[] = [];
+    let recoveredCount = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const task of this.data.tasks) {
+      if (task.status !== 'running' && task.status !== 'queued') continue;
+      if (task.agentKind === 't3' && task.status === 'running' && task.sessionId) {
+        activeT3TaskIds.push(task.id);
+        continue;
+      }
+      if (task.streamingText?.trim()) {
+        task.messages.push({
+          role: 'assistant',
+          text: `${task.streamingText.trim()}\n\n> ⚠️ 应用上次退出时输出未结束`,
+          createdAt: nowIso,
+          steps: task.streamingSteps,
+        });
+      }
+      task.streamingText = undefined;
+      task.streamingSteps = undefined;
+      task.runStartedAt = undefined;
+      task.status = 'stopped';
+      task.phase = 'stopped';
+      task.updatedAt = nowIso;
+      task.messages.push({
+        role: 'system',
+        text: '上次应用退出时该任务尚未结束，已自动置为已停止状态（可点击底部「继续处理」恢复）。',
+        createdAt: nowIso,
+      });
+      recoveredCount += 1;
+    }
+
+    if (recoveredCount > 0) this.persist();
+    return { recoveredCount, activeT3TaskIds };
   }
 
   // ---- Approvals ----

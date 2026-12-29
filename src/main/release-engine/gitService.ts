@@ -9,6 +9,7 @@ export interface GitRepoSummary {
   isDirty: boolean;
   dirtyFiles: string[];
   unpushedFiles: string[];
+  committedSinceBaseFiles?: string[];
   aheadCount: number;
   hasUpstream: boolean;
   lastCommit?: string;
@@ -22,7 +23,10 @@ function getGitEnv(): NodeJS.ProcessEnv {
   };
 }
 
-export async function inspectGitRepo(repoDir: string): Promise<GitRepoSummary> {
+export async function inspectGitRepo(
+  repoDir: string,
+  options?: { fallbackBaseRef?: string },
+): Promise<GitRepoSummary> {
   if (!repoDir || !fs.existsSync(repoDir)) {
     return {
       isGitRepo: false,
@@ -139,6 +143,47 @@ export async function inspectGitRepo(repoDir: string): Promise<GitRepoSummary> {
     }
   }
 
+  // Fallback for worktree branches without upstream or right after pushing commits to origin
+  let committedSinceBaseFiles: string[] | undefined;
+  const baseRef = (options?.fallbackBaseRef || '').trim();
+  if (
+    dirtyFiles.length === 0 &&
+    unpushedFiles.length === 0 &&
+    baseRef &&
+    baseRef !== 'HEAD' &&
+    baseRef !== currentBranch
+  ) {
+    const verifyBase = await runLocalCommand({
+      command: 'git',
+      args: ['rev-parse', '--verify', baseRef],
+      cwd: repoDir,
+      env: getGitEnv(),
+    });
+    if (verifyBase.code === 0) {
+      const countRes = await runLocalCommand({
+        command: 'git',
+        args: ['rev-list', '--count', `${baseRef}..HEAD`],
+        cwd: repoDir,
+        env: getGitEnv(),
+      });
+      const baseAhead = countRes.code === 0 ? Number.parseInt(countRes.stdout.trim(), 10) || 0 : 0;
+      if (baseAhead > 0 && baseAhead <= 50) {
+        const diffBaseRes = await runLocalCommand({
+          command: 'git',
+          args: ['-c', 'core.quotepath=false', 'diff', '--name-only', `${baseRef}..HEAD`],
+          cwd: repoDir,
+          env: getGitEnv(),
+        });
+        if (diffBaseRes.code === 0) {
+          committedSinceBaseFiles = diffBaseRes.stdout
+            .split(/\r?\n/)
+            .map((l) => l.trim().replace(/\\/g, '/'))
+            .filter(Boolean);
+        }
+      }
+    }
+  }
+
   return {
     isGitRepo: true,
     currentBranch,
@@ -146,6 +191,9 @@ export async function inspectGitRepo(repoDir: string): Promise<GitRepoSummary> {
     isDirty: dirtyFiles.length > 0,
     dirtyFiles,
     unpushedFiles,
+    ...(committedSinceBaseFiles && committedSinceBaseFiles.length > 0
+      ? { committedSinceBaseFiles }
+      : {}),
     aheadCount,
     hasUpstream,
     lastCommit: logRes.code === 0 ? logRes.stdout.trim() : undefined,

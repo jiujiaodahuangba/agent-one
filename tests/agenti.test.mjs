@@ -1072,3 +1072,336 @@ test('End-to-end AgentiMcpServer + agenti-mcp.mjs stdio bridge: auth, 19 tools, 
     fs.rmSync(userDataDir, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// 7. Code Review Regression Suite:
+//    - Shared-library + single service approvalToken kind consistency
+//    - Decision approval resume without write-tool token mismatch
+//    - Worktree repoPathOverrides + fallbackBaseRef impact detection
+//    - External daemon (T3 Code) taskId binding, workspace repo sandbox, retry only on failure & auto-rollback
+// ============================================================================
+test('Review regressions: shared-library token kind match, decision resume, worktree impact override, and T3/external MCP safeguards', async () => {
+  const promptRuntimeMod = await import('../dist-electron/main/agent-runtime/prompt.js');
+  const { buildApprovalResumeMessage, buildHandoffViaAgentPrompt } =
+    promptRuntimeMod.default || promptRuntimeMod;
+
+  // 7.1 Shared-library + 1 deployable service: checkWriteGate MUST accept the minted multi-service-deploy token
+  const gate = new PolicyGateRuntime();
+  const sharedLibImpact = {
+    riskSignals: ['shared_library_changed'],
+    impactedServices: [
+      { serviceId: 'lib', serviceName: 'platform-sdk', stack: 'maven', repoPath: '/r1', directChangedFiles: ['A.java'], reason: 'direct-change', needsBuild: true, needsDeploy: false },
+      { serviceId: 'biz', serviceName: 'biz-service', stack: 'maven', repoPath: '/r2', directChangedFiles: [], reason: 'transitive-dependency', needsBuild: true, needsDeploy: true },
+    ],
+    hasCycle: false,
+  };
+  const firstGate = gate.checkWriteGate({
+    taskId: 'task-lib-1',
+    tool: 'deploy_run',
+    globalAllowAutonomous: true,
+    autonomyLevel: 'full-auto',
+    gates: { ...DEFAULT_SAFETY_GATES, multiServiceMode: 'require-approval' },
+    impact: sharedLibImpact,
+    targetPayloadForDigest: { serviceId: 'biz', skipBuild: false, installLocally: false },
+    approvalTitle: 'Deploy biz-service',
+    approvalPreview: { services: ['biz-service'] },
+  });
+  assert.equal(firstGate.evaluation.decision, 'require_approval');
+  assert.equal(firstGate.approval.kind, 'multi-service-deploy');
+
+  const approvedLib = gate.approve(firstGate.approval.id, 'Approved');
+  assert.equal(approvedLib.ok, true);
+  assert.ok(approvedLib.token);
+
+  const resumedGate = gate.checkWriteGate({
+    taskId: 'task-lib-1',
+    tool: 'deploy_run',
+    globalAllowAutonomous: true,
+    autonomyLevel: 'full-auto',
+    gates: { ...DEFAULT_SAFETY_GATES, multiServiceMode: 'require-approval' },
+    approvalToken: approvedLib.token,
+    impact: sharedLibImpact,
+    targetPayloadForDigest: { serviceId: 'biz', skipBuild: false, installLocally: false },
+    approvalTitle: 'Deploy biz-service',
+    approvalPreview: { services: ['biz-service'] },
+  });
+  assert.equal(resumedGate.evaluation.decision, 'allow');
+
+  // 7.2 Decision approval (from agent_request_approval) does not mint misleading write-tool token
+  const decisionApr = gate.createApprovalRequest({
+    taskId: 'task-lib-1',
+    kind: 'decision',
+    title: 'Confirm product behavior',
+    reason: 'Ambiguous field validation rule',
+    targetDigest: 'dec-1',
+    preview: {},
+  });
+  const approvedDec = gate.approve(decisionApr.id, 'Keep backward compatible');
+  assert.equal(approvedDec.ok, true);
+  assert.equal(approvedDec.token, undefined);
+
+  const resumeMsg = buildApprovalResumeMessage({
+    approvalId: decisionApr.id,
+    approvalKind: 'decision',
+    approved: true,
+    actionTitle: decisionApr.title,
+    userNote: 'Keep backward compatible',
+  });
+  assert.match(resumeMsg, /确认同意/);
+  assert.match(resumeMsg, /Keep backward compatible/);
+  assert.doesNotMatch(resumeMsg, /agt_apr_/);
+
+  const handoffPrompt = buildHandoffViaAgentPrompt({
+    taskId: 'task-lib-1',
+    issue: {
+      key: 'src1:1088',
+      externalId: '1088',
+      title: 'Export Excel NPE',
+      sourceName: 'Tracker',
+      sourceKind: 'zentao',
+    },
+    req: { issueKey: 'src1:1088', action: 'resolve', consumed: 0.5 },
+  });
+  assert.match(handoffPrompt, /issue_resolve/);
+  assert.match(handoffPrompt, /task-lib-1/);
+
+  // 7.3 Real Git Worktree + committed branch: analyzeWorkspaceImpact detects changes via repoPathOverrides + fallbackBaseRef
+  const wtRoot = makeTempDir('wt-impact');
+  const mainRepo = path.join(wtRoot, 'main-repo');
+  const wtBranchDir = path.join(wtRoot, '.agenti-worktrees', 'main-repo-fix-1088');
+  const runGit = (args, cwd) =>
+    new Promise((resolve, reject) => {
+      const child = spawn('git', args, { cwd, windowsHide: true });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => (out += d));
+      child.stderr.on('data', (d) => (err += d));
+      child.on('close', (code) => (code === 0 ? resolve(out.trim()) : reject(new Error(err || out))));
+    });
+
+  try {
+    fs.mkdirSync(mainRepo, { recursive: true });
+    await runGit(['init', '-b', 'main'], mainRepo);
+    await runGit(['config', 'user.email', 'ci@example.com'], mainRepo);
+    await runGit(['config', 'user.name', 'Agenti CI'], mainRepo);
+    fs.writeFileSync(path.join(mainRepo, 'package.json'), JSON.stringify({ name: 'portal-web', version: '1.0.0' }));
+    fs.mkdirSync(path.join(mainRepo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(mainRepo, 'src', 'App.tsx'), 'export const v = 1;\n');
+    await runGit(['add', '.'], mainRepo);
+    await runGit(['commit', '-m', 'init'], mainRepo);
+
+    // Create worktree branch, commit change inside worktree (mainRepo remains untouched & worktree becomes clean!)
+    await runGit(['worktree', 'add', '-b', 'fix/issue-1088', wtBranchDir, 'main'], mainRepo);
+    fs.writeFileSync(path.join(wtBranchDir, 'src', 'App.tsx'), 'export const v = 2;\n');
+    await runGit(['add', 'src/App.tsx'], wtBranchDir);
+    await runGit(['commit', '-m', 'fix: update v'], wtBranchDir);
+
+    const wtImpact = await analyzeWorkspaceImpact({
+      services: [
+        {
+          id: 'svc-portal',
+          name: 'portal-web',
+          enabled: true,
+          stack: 'frontend',
+          build: { stack: 'frontend', repoPath: mainRepo },
+          deploy: {
+            kind: 'ssh-static-web',
+            serverId: 'srv1',
+            enableBackup: true,
+            keepBackups: 3,
+            verifyMd5: true,
+            sshStaticWeb: { remoteDeployDir: '/var/www/portal', backupBaseDir: '/var/www/portal.rel' },
+          },
+        },
+      ],
+      repoPathOverrides: { [mainRepo]: wtBranchDir },
+      fallbackBaseRef: 'main',
+      isUnmergedWorktree: true,
+    });
+    assert.equal(wtImpact.impactedServices.length, 1);
+    assert.equal(wtImpact.impactedServices[0].serviceName, 'portal-web');
+    assert.deepEqual(wtImpact.impactedServices[0].directChangedFiles, ['src/App.tsx']);
+
+    // 7.4 External MCP client (no AGENTI_TASK_ID env): explicit/inferred task binding, repo sandbox, retry only on failure & auto-rollback
+    const mcpDir = makeTempDir('mcp-ext');
+    const outsideDir = makeTempDir('outside-unregistered');
+    let rollbackCount = 0;
+    let shouldFailDeploy = false;
+
+    const extTask = {
+      id: 'task-t3-ext',
+      issueKey: 'src1:2002',
+      externalId: '2002',
+      sourceId: 'src1',
+      sourceName: 'Tracker',
+      sourceKind: 'zentao',
+      issueTitle: 'T3 external MCP test',
+      issueUrl: '',
+      agentId: 'agent-t3',
+      agentName: 'T3 Code',
+      agentKind: 't3',
+      repoPath: mainRepo,
+      workDir: wtBranchDir,
+      mode: 'current-branch-fix',
+      autonomyLevel: 'full-auto',
+      status: 'running',
+      phase: 'investigating',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      messages: [],
+      deployments: [],
+      deployRetries: 0,
+    };
+
+    const extGate = new PolicyGateRuntime();
+    const extServer = new AgentiMcpServer(
+      {
+        getConfig: () => ({
+          sources: [],
+          agents: [],
+          defaultAgentId: 'agent-t3',
+          servers: [],
+          services: [
+            { id: 'svc-a', name: 'svc-a', enabled: true, stack: 'node', build: { stack: 'node', repoPath: mainRepo }, deploy: { kind: 'node-runtime', serverId: 's1', enableBackup: true, keepBackups: 3, verifyMd5: true, nodeRuntime: { runtime: 'pm2', remoteAppDir: '/app/a', serviceOrContainerName: 'a', restartCommand: 'pm2 reload a' } } },
+            { id: 'svc-b', name: 'svc-b', enabled: true, stack: 'node', build: { stack: 'node', repoPath: mainRepo }, deploy: { kind: 'node-runtime', serverId: 's1', enableBackup: true, keepBackups: 3, verifyMd5: true, nodeRuntime: { runtime: 'pm2', remoteAppDir: '/app/b', serviceOrContainerName: 'b', restartCommand: 'pm2 reload b' } } },
+            { id: 'svc-c', name: 'svc-c', enabled: true, stack: 'node', build: { stack: 'node', repoPath: mainRepo }, deploy: { kind: 'node-runtime', serverId: 's1', enableBackup: true, keepBackups: 3, verifyMd5: true, nodeRuntime: { runtime: 'pm2', remoteAppDir: '/app/c', serviceOrContainerName: 'c', restartCommand: 'pm2 reload c' } } },
+          ],
+          rules: [],
+          environments: [],
+          policy: {
+            allowAutonomousExecution: true,
+            defaultAutonomyLevel: 'full-auto',
+            gates: { ...DEFAULT_SAFETY_GATES, onDeployFailure: 'auto-rollback', maxDeployRetriesPerTask: 1 },
+          },
+          monitor: { enabled: false, pollIntervalMinutes: 5, notifyOnAdded: true, notifyOnStatusChange: true },
+          webhook: { enabled: false, port: 19886 },
+          mcp: { enabled: true, preferredPort: 0, autoSyncBridge: false },
+          toast: { durationSeconds: 60, playSound: false, notifyOnTaskFinished: false, notifyOnApprovalRequired: false },
+          dispatch: {
+            defaultRepoPath: mainRepo,
+            extraRepoPaths: [],
+            defaultMode: 'current-branch-fix',
+            maxConcurrent: 2,
+            defaultWorktreeBase: 'HEAD',
+            defaultPromptTemplate: FULL_AUTO_MCP_TEMPLATE,
+            promptTemplates: createDefaultPromptTemplates(),
+            defaultPromptTemplateId: DEFAULT_PROMPT_TEMPLATE_ID,
+          },
+          app: { theme: 'system', openAtLogin: false, minimizeToTray: true },
+        }),
+        getWorkflowPrefs: () => ({
+          savedContacts: [],
+          recentBySource: {},
+          lastBuildBySource: {},
+          defaultResolveAssigneeBySource: {},
+          defaultAssignAssigneeBySource: {},
+          roleAssigneesBySource: {},
+          preferWebResolveBySource: {},
+        }),
+        getTask: (id) => (id === extTask.id ? extTask : undefined),
+        findActiveTaskForContext: () => extTask,
+        updateTaskImpact: (_id, imp) => {
+          extTask.impact = imp;
+        },
+        markTaskWaitingApproval: () => {
+          extTask.status = 'waiting_approval';
+          extTask.phase = 'waiting_approval';
+        },
+        incrementTaskDeployRetries: () => ++extTask.deployRetries,
+        listIssues: () => [],
+        resolveIssueByRef: () => ({ error: 'none' }),
+        getIssueDetail: async () => { throw new Error('none'); },
+        getIssueWorkflowMeta: async () => { throw new Error('none'); },
+        parkIssue: async () => ({ ok: true, message: 'ok' }),
+        handoffIssue: async () => ({ ok: true, message: 'ok' }),
+        gitPreflight: async (d) => ({ isGitRepo: true, workDir: d, dirtyCount: 0, unpushedCount: 0, hasUpstream: true, summary: 'ok' }),
+        inspectService: async () => { throw new Error('none'); },
+        dryRunDeploy: async () => { throw new Error('none'); },
+        runDeploy: async ({ service, taskId }) => {
+          assert.equal(taskId, extTask.id);
+          if (shouldFailDeploy) {
+            return {
+              ok: false,
+              serviceId: service.id,
+              serviceName: service.name,
+              action: 'deploy',
+              failedStep: 'health_check',
+              summary: 'HTTP 502 health check failed',
+              steps: [],
+            };
+          }
+          return {
+            ok: true,
+            serviceId: service.id,
+            serviceName: service.name,
+            action: 'deploy',
+            summary: 'ok',
+            steps: [],
+          };
+        },
+        checkServiceStatus: async () => { throw new Error('none'); },
+        fetchServiceLogs: async () => '',
+        listServiceBackups: async () => [],
+        rollbackService: async ({ service }) => {
+          rollbackCount += 1;
+          return {
+            ok: true,
+            serviceId: service.id,
+            serviceName: service.name,
+            action: 'rollback',
+            summary: 'auto rolled back',
+            steps: [],
+          };
+        },
+        isServiceBusy: () => false,
+      },
+      extGate,
+    );
+
+    try {
+      await extServer.start({ userDataDir: mcpDir });
+      // Spawn bridge WITHOUT AGENTI_TASK_ID (simulating T3 Code daemon)
+      const t3Client = spawnMcpBridge({
+        AGENTI_MCP_RUNTIME_FILE: extServer.getRuntimeFilePath(),
+      });
+
+      // Unregistered outside repoPath must be rejected by sandbox check
+      const badRepoResp = await t3Client.request('tools/call', {
+        name: 'workspace_commit_push',
+        arguments: { repoPath: outsideDir, files: ['a.txt'], message: 'hack' },
+      });
+      assert.equal(badRepoResp.result.isError, true);
+      assert.match(badRepoResp.result.structuredContent.error, /未在 Agenti 注册/);
+
+      // 3 consecutive successful deploys must NOT increment deployRetries (stays 0, never trips maxDeployRetriesPerTask=1)
+      for (const svcName of ['svc-a', 'svc-b', 'svc-c']) {
+        const okResp = await t3Client.request('tools/call', {
+          name: 'deploy_run',
+          arguments: { service: svcName },
+        });
+        assert.equal(okResp.result.structuredContent.ok, true);
+      }
+      assert.equal(extTask.deployRetries, 0);
+
+      // Failed deploy increments deployRetries AND triggers deterministic auto-rollback
+      shouldFailDeploy = true;
+      const failResp = await t3Client.request('tools/call', {
+        name: 'deploy_run',
+        arguments: { service: 'svc-c', taskId: extTask.id },
+      });
+      assert.equal(failResp.result.isError, true);
+      assert.equal(failResp.result.structuredContent.failurePolicy, 'auto-rollback');
+      assert.equal(failResp.result.structuredContent.autoRollback.ok, true);
+      assert.equal(extTask.deployRetries, 1);
+      assert.equal(rollbackCount, 1);
+
+      await t3Client.close();
+    } finally {
+      await extServer.stop().catch(() => undefined);
+      fs.rmSync(mcpDir, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(wtRoot, { recursive: true, force: true });
+  }
+});

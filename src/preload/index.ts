@@ -28,6 +28,7 @@ const api: AgentiApi = {
   unparkIssue: (issueKey) => ipcRenderer.invoke('agenti:unparkIssue', issueKey),
   getIssueWorkflowMeta: (params) => ipcRenderer.invoke('agenti:getIssueWorkflowMeta', params),
   handoffIssue: (params) => ipcRenderer.invoke('agenti:handoffIssue', params),
+  handoffIssueViaAgent: (params) => ipcRenderer.invoke('agenti:handoffIssueViaAgent', params),
   setDefaultWorkflowAssignee: (params) => ipcRenderer.invoke('agenti:setDefaultWorkflowAssignee', params),
   saveRoleAssignee: (params) => ipcRenderer.invoke('agenti:saveRoleAssignee', params),
   deleteRoleAssignee: (params) => ipcRenderer.invoke('agenti:deleteRoleAssignee', params),

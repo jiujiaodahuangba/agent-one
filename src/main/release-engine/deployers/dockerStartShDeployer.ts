@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type {
   BackupEntry,
   BuildArtifact,
@@ -82,7 +83,11 @@ export class DockerStartShDeployer implements IDeployTarget {
       ctx.server.remoteTempDir || '/tmp/agenti-deploy',
       '宿主机临时上传目录',
     );
-    const targetJarName = spec.jarName.trim();
+    const rawJarName = (spec.jarName || '').trim();
+    const targetJarName = path.posix.basename(rawJarName);
+    if (!targetJarName || targetJarName !== rawJarName || !targetJarName.toLowerCase().endsWith('.jar')) {
+      throw new Error(`目标 JAR 文件名无效（需为纯 .jar 文件名）: ${rawJarName || '(未配置)'}`);
+    }
     const containerJarPath = `${jarDir}/${targetJarName}`;
     const remoteJarPath = `${remoteTempDir}/${artifact.fileName}`;
     const remoteTmpFile = `${remoteJarPath}.tmp.${Date.now()}`;
@@ -374,6 +379,7 @@ export class DockerStartShDeployer implements IDeployTarget {
     const pidFile = `${logDir}/${serviceName}.pid`;
     const outFile = `${logDir}/${serviceName}.out`;
     const deadline = Date.now() + timeoutSec * 1000;
+    const startupGraceUntil = Date.now() + 4_000;
     const marker = '__AGENTI_LOG_CHUNK__';
 
     let offset = 0;
@@ -441,6 +447,10 @@ export class DockerStartShDeployer implements IDeployTarget {
       }
 
       if (!alive) {
+        if (Date.now() < startupGraceUntil) {
+          await sleepAbortable(1000, ctx.signal);
+          continue;
+        }
         if (pendingText.trim()) ctx.onLog('info', pendingText.trim(), 'health_check');
         throw new Error(`服务 ${serviceName}${lastPid ? ` (pid ${lastPid})` : ''} 在启动阶段已退出！请查看 .out 日志`);
       }
@@ -458,8 +468,14 @@ export class DockerStartShDeployer implements IDeployTarget {
       await sleepAbortable(1500, ctx.signal);
     }
 
-    const warn = `在 ${timeoutSec}s 内未检测到端口监听或关键字 "${keyword}"，进程可能仍在初始化`;
-    ctx.setStep('health_check', 'success', '校验超时（请核验日志）');
+    if (port > 0 || keyword) {
+      throw new Error(
+        `启动校验超时（${timeoutSec}s）：服务 ${serviceName} 未监听端口${port > 0 ? ` ${port}` : ''}且未输出关键字 "${keyword || 'Started '}"，请查看 .out 日志`,
+      );
+    }
+
+    const warn = `在 ${timeoutSec}s 内未配置端口或关键字，已完成基础进程存活检查`;
+    ctx.setStep('health_check', 'success', '进程存活');
     ctx.onLog('warn', warn, 'health_check');
     return { pid: lastPid || undefined, port: port || undefined, warning: warn };
   }

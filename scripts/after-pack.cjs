@@ -54,4 +54,5 @@ exports.default = async function afterPack(context) {
 
   res.outputResource(exe);
   fs.writeFileSync(exePath, Buffer.from(exe.generate()));
+  console.log(`[afterPack] Embedded icon & version info into ${exePath}`);
 };

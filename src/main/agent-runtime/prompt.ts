@@ -1,9 +1,12 @@
 import path from 'node:path';
 import { formatAutonomyLabel, formatModeShortLabel, formatStackLabel } from '../../shared/formatters';
 import type {
+  ApprovalKind,
   AutonomyLevel,
   DispatchMode,
   IssueDetail,
+  IssueHandoffRequest,
+  IssueItem,
   IssueUserOption,
   ProjectEnvProfile,
   RoleAssigneeEntry,
@@ -149,7 +152,7 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
     `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`)`,
     `- 闭环策略级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
     `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'} | 按分工转派=${gates.allowAutoAssignByRole ? '允许' : '需审批'}`,
-    `- **内置本地 MCP 工具**：可直接使用 \`agent_get_context\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_logs\` / \`issue_resolve\` / \`issue_assign\` / \`agent_request_approval\`（所有写操作均由 Agenti 策略网关保护，若返回 \`waiting_approval\` 请立即汇报当前进展并结束本轮等待审批恢复）。`,
+    `- **内置本地 MCP 工具**：可直接使用 \`agent_get_context\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_logs\` / \`issue_resolve\` / \`issue_assign\` / \`agent_request_approval\`。调用上述工具时请一并传入 \`taskId: "${taskId}"\` 确保状态卡片与审批精准绑定当前线程（若工具返回 \`waiting_approval\`，请立即汇总进展并结束本轮等待人工审批恢复）。`,
     '',
     '## 缺陷 / 任务详情',
     `- 来源: ${issue.sourceName} (${issue.sourceKind})`,
@@ -231,12 +234,24 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
 
 export function buildApprovalResumeMessage(params: {
   approvalId: string;
+  approvalKind?: ApprovalKind;
   approved: boolean;
   approvalToken?: string;
   actionTitle: string;
   userNote?: string;
 }): string {
-  if (params.approved && params.approvalToken) {
+  if (params.approved) {
+    if (params.approvalKind === 'decision' || !params.approvalToken) {
+      const lines = [
+        `用户已在 Agenti 界面**确认同意**了你的请示（\`${params.approvalId}\`：${params.actionTitle}）。`,
+        '- 请按照确认后的方案继续推进后续步骤（注：本次为人工决策确认，若后续调用受门禁保护的 MCP 写工具，请直接正常调用，无需将本决策 ID 作为 `approvalToken` 传入）。',
+      ];
+      if (params.userNote?.trim()) {
+        lines.push(`- 用户补充指示：${params.userNote.trim()}`);
+      }
+      return lines.join('\n');
+    }
+
     const lines = [
       `用户已在 Agenti 界面**批准**了你的审批请求（\`${params.approvalId}\`：${params.actionTitle}）。`,
       `- 一次性审批令牌 \`approvalToken\`: \`${params.approvalToken}\``,
@@ -255,5 +270,57 @@ export function buildApprovalResumeMessage(params: {
   if (params.userNote?.trim()) {
     lines.push(`- 用户意见与改向指示：${params.userNote.trim()}`);
   }
+  return lines.join('\n');
+}
+
+export function buildHandoffViaAgentPrompt(params: {
+  taskId: string;
+  issue: Pick<IssueItem, 'key' | 'externalId' | 'title' | 'sourceName' | 'sourceKind'> & {
+    descriptionText?: string;
+  };
+  req: IssueHandoffRequest;
+  branchName?: string;
+}): string {
+  const { taskId, issue, req, branchName } = params;
+  const isResolve = req.action === 'resolve';
+  const actionLabel = isResolve ? '修复' : '指派';
+  const targetDesc = req.assignedToLabel || req.assignedTo || (isResolve ? '默认复测人/提单人' : '目标同事');
+
+  const lines: string[] = [
+    `请立即协助执行缺陷 #${issue.externalId}（${issue.title}）的「${actionLabel}」流转操作：`,
+    '',
+    '## 流转参数',
+    `- Task ID: \`${taskId}\` | Issue Key: \`${issue.key}\``,
+    `- 动作: **${actionLabel}** (\`${req.action}\`)`,
+    `- 目标接收人: ${targetDesc}${req.assignedTo ? ` (\`assignedTo: "${req.assignedTo}"\`)` : ''}`,
+  ];
+  if (isResolve) {
+    lines.push(`- 修复方案 (resolution): \`${req.resolution || 'fixed'}\``);
+    lines.push(`- 修复版本 (resolvedBuild): \`${req.resolvedBuild || 'trunk'}\``);
+    if (typeof req.consumed === 'number' && Number.isFinite(req.consumed)) {
+      lines.push(`- 修复耗时 (consumed): \`${req.consumed}\` 小时`);
+    }
+    if (branchName) {
+      lines.push(`- 当前工作分支: \`${branchName}\``);
+    }
+  }
+  if (req.comment?.trim()) {
+    lines.push('', '## 用户补充要点（请融入最终流转备注）', req.comment.trim());
+  }
+  if (issue.descriptionText?.trim()) {
+    lines.push('', '## 缺陷背景摘要', issue.descriptionText.trim().slice(0, 2000));
+  }
+
+  lines.push(
+    '',
+    '## 执行要求',
+    isResolve
+      ? '1. 请结合本线程已完成的根因定位、实际代码改动、构建发版结果与测试注意事项，撰写一段**结构清晰、重点明确、测试同学可直接照做复测的中文修复备注**（分点列出：问题原因、修复改动、已发布环境/分支、复测建议）；'
+      : '1. 请结合本线程已确认的现象与根因线索，撰写一段**清晰明确的中文转派说明备注**（分点列出：已排查结论、涉及模块/接口、需要接手同事协助事项）；',
+    isResolve
+      ? `2. 直接调用 Agenti 内置 MCP 工具 \`issue_resolve\`（传入 \`taskId: "${taskId}"\`, \`issueKey: "${issue.key}"\`${req.assignedTo ? `, \`assignedTo: "${req.assignedTo}"\`` : ''}, \`resolution: "${req.resolution || 'fixed'}"\`, \`resolvedBuild: "${req.resolvedBuild || 'trunk'}"\`${typeof req.consumed === 'number' ? `, \`consumed: ${req.consumed}\`` : ''}, 以及你撰写的 \`comment\`）完成提交；`
+      : `2. 直接调用 Agenti 内置 MCP 工具 \`issue_assign\`（传入 \`taskId: "${taskId}"\`, \`issueKey: "${issue.key}"\`, \`assignedTo: "${req.assignedTo || ''}"\`, 以及你撰写的 \`comment\`）完成转派；`,
+    '3. 若工具返回 `waiting_approval`，请向用户展示拟写入备注后结束本轮等待批准；完成后汇报调用结果与写入的完整备注全文。',
+  );
   return lines.join('\n');
 }

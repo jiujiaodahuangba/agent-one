@@ -119,6 +119,52 @@ export function InboxView({
       setDetail(null);
       return;
     }
+
+    // Auto-prefill dispatch drawer from matched RoutePolicyRule for the selected issue
+    const haystack = [
+      selectedIssue.title,
+      selectedIssue.projectName,
+      selectedIssue.moduleTitle || '',
+      ...(selectedIssue.labels || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+    const matchedRule = config.rules.find((r) => {
+      if (!r.enabled) return false;
+      if (r.sourceId && r.sourceId !== selectedIssue.sourceId) return false;
+      const kws = (r.keywords || '')
+        .split(/[,，\n]/)
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+      return kws.length === 0 || kws.some((kw) => haystack.includes(kw));
+    });
+
+    if (matchedRule) {
+      const matchedSvc = config.services.find((s) => s.id === matchedRule.primaryServiceId);
+      setServiceId(matchedRule.primaryServiceId || '');
+      setRepoPath(
+        matchedSvc?.build.repoPath ||
+          matchedRule.repoPath ||
+          config.dispatch.defaultRepoPath ||
+          '',
+      );
+      setAgentId(matchedRule.agentId || config.defaultAgentId || config.agents[0]?.id || '');
+      setMode(matchedRule.workMode || config.dispatch.defaultMode || 'worktree-fix');
+      setAutonomyLevel(matchedRule.autonomyLevel || config.policy.defaultAutonomyLevel);
+      setBaseBranch(matchedRule.baseBranch || config.dispatch.defaultWorktreeBase || 'HEAD');
+      setTemplateId(matchedRule.promptTemplateId || config.dispatch.defaultPromptTemplateId || '');
+      setExtraPrompt(matchedRule.extraPrompt || '');
+    } else {
+      setServiceId('');
+      setRepoPath(config.dispatch.defaultRepoPath || '');
+      setAgentId(config.defaultAgentId || config.agents[0]?.id || '');
+      setMode(config.dispatch.defaultMode || 'worktree-fix');
+      setAutonomyLevel(config.policy.defaultAutonomyLevel || 'approve-before-release');
+      setBaseBranch(config.dispatch.defaultWorktreeBase || 'HEAD');
+      setTemplateId(config.dispatch.defaultPromptTemplateId || '');
+      setExtraPrompt('');
+    }
+
     let alive = true;
     setLoadingDetail(true);
     void window.agenti
@@ -736,6 +782,7 @@ export function InboxView({
           workflowPrefs={workflowPrefs}
           onClose={() => setHandoffAction(null)}
           onCompleted={(msg) => setNotice({ tone: 'success', text: msg })}
+          onDispatchedToTask={(tid) => onOpenTask(tid)}
         />
       )}
 
