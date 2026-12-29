@@ -4,13 +4,16 @@ import { isIssueOpen } from '../shared/issueFilters';
 import { resolveEffectiveGates, shouldAutoTriggerRule } from '../shared/policy';
 import { resolveEffectivePromptTemplate } from '../shared/promptDefaults';
 import type {
+  AgentConfig,
   AgentiSnapshot,
   ApprovalRecord,
   AutonomyLevel,
   BackupEntry,
   DeliveryTask,
+  DependencyEdge,
   DeployPlan,
   DeployResult,
+  DeployStreamLogPayload,
   DispatchMode,
   ImpactAnalysisResult,
   IssueChangeEvent,
@@ -18,6 +21,8 @@ import type {
   IssueHandoffRequest,
   IssueHandoffResult,
   IssueItem,
+  IssueSourceConfig,
+  IssueUserOption,
   IssueWorkflowMeta,
   MonitorStatus,
   RoutePolicyRule,
@@ -25,6 +30,7 @@ import type {
   ServiceAsset,
   ServiceInspectResult,
   ServiceRuntimeStatus,
+  StartShServiceItem,
   TaskDeploymentRecord,
 } from '../shared/types';
 import {
@@ -39,6 +45,8 @@ import {
 import {
   checkRepoGitPreflight,
   isAbortError,
+  openAgentApp,
+  refreshT3TaskState,
   resolveEffectiveAgentModel,
   runAgentFollowUp,
   runAgentStart,
@@ -46,14 +54,21 @@ import {
 import { configureMediaCacheDir, SourceManager } from './issue-sources/sourceManager';
 import { AgentiMcpServer, type AgentiMcpBackend } from './mcp/mcpServer';
 import { PolicyGateRuntime } from './mcp/policyGate';
-import { analyzeWorkspaceImpact } from './release-engine/impactAnalyzer';
+import {
+  analyzeWorkspaceImpact,
+  buildServiceDependencyGraph,
+} from './release-engine/impactAnalyzer';
 import { ReleaseEngine } from './release-engine/releaseEngine';
+import { SshSession, testServerConnection } from './release-engine/sshService';
 import { AppStore } from './store';
 import { WebhookServer } from './webhookServer';
 
 export interface OrchestratorCallbacks {
   onStateUpdated: (snapshot: AgentiSnapshot) => void;
+  onIssueEvents?: (events: IssueChangeEvent[]) => void;
   onApprovalRequested?: (approval: ApprovalRecord) => void;
+  onTaskFinished?: (task: DeliveryTask) => void;
+  onDeployLog?: (payload: DeployStreamLogPayload) => void;
 }
 
 export class AgentiOrchestrator {
@@ -266,6 +281,14 @@ export class AgentiOrchestrator {
 
       this.lastCheckAt = new Date().toISOString();
       const issueCount = this.store.getIssuesList().length;
+      if (events.length > 0) {
+        const filtered = events.filter((ev) =>
+          ev.type === 'added' ? cfg.monitor.notifyOnAdded : cfg.monitor.notifyOnStatusChange,
+        );
+        if (filtered.length > 0) {
+          this.cb.onIssueEvents?.(filtered);
+        }
+      }
       this.store.addLog('info', 'monitor', `同步完成：当前 ${issueCount} 条缺陷，变化 ${events.length} 条`);
       return { ok: true, issueCount, changes: events.length };
     } finally {
@@ -645,6 +668,9 @@ export class AgentiOrchestrator {
       }
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
+      if (task.status === 'completed') {
+        this.cb.onTaskFinished?.(task);
+      }
     } catch (err) {
       if (isAbortError(err)) {
         task.status = 'stopped';
@@ -657,10 +683,294 @@ export class AgentiOrchestrator {
       task.streamingText = undefined;
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
+      if (task.status === 'failed') {
+        this.cb.onTaskFinished?.(task);
+      }
     } finally {
       this.abortControllers.delete(task.id);
       this.emitState();
     }
+  }
+
+  // ---- Interactive Task Controls (Follow-up / Model Switch / Refresh / Stop / Open) ----
+  async testSource(source: IssueSourceConfig): Promise<{ ok: boolean; message: string; count?: number }> {
+    return this.sourceManager.testSource(source);
+  }
+
+  async getSourceUsers(
+    sourceId: string,
+    force = false,
+  ): Promise<{ ok: boolean; users: IssueUserOption[]; warning?: string; error?: string }> {
+    const source = this.store.getConfig().sources.find((s) => s.id === sourceId);
+    if (!source) return { ok: false, users: [], error: `未找到缺陷来源: ${sourceId}` };
+    try {
+      const res = await this.sourceManager.fetchSourceUsers(source, { force });
+      return { ok: true, users: res.users, warning: res.warning };
+    } catch (err) {
+      return { ok: false, users: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async refreshTask(taskId: string): Promise<{ ok: boolean; task?: DeliveryTask; error?: string }> {
+    const task = this.store.getTask(taskId);
+    if (!task) return { ok: false, error: `未找到任务线程: ${taskId}` };
+    const agent = this.store.getConfig().agents.find((a) => a.id === task.agentId);
+    if (!agent || agent.kind !== 't3' || !task.sessionId) {
+      return { ok: true, task };
+    }
+    try {
+      const state = await refreshT3TaskState(agent, task.sessionId);
+      task.summary = state.summary;
+      if (state.messages.length > 0) {
+        task.messages = state.messages.map((m) => ({
+          role: m.role,
+          text: m.text,
+          createdAt: m.createdAt,
+        }));
+      }
+      const prevStatus = task.status;
+      const hasPendingApproval = this.policyGate
+        .listApprovals()
+        .some((a) => a.taskId === task.id && a.status === 'pending');
+      if (hasPendingApproval) {
+        task.status = 'waiting_approval';
+        task.phase = 'waiting_approval';
+      } else {
+        task.status = state.status;
+        task.phase =
+          state.status === 'completed'
+            ? 'completed'
+            : state.status === 'failed'
+              ? 'failed'
+              : 'investigating';
+      }
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+      this.emitState();
+      if (prevStatus === 'running' && (task.status === 'completed' || task.status === 'failed')) {
+        this.cb.onTaskFinished?.(task);
+      }
+      return { ok: true, task };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async stopTask(taskId: string): Promise<{ ok: boolean; error?: string }> {
+    const ctrl = this.abortControllers.get(taskId);
+    if (ctrl) ctrl.abort();
+    const task = this.store.getTask(taskId);
+    if (task && (task.status === 'running' || task.status === 'queued')) {
+      task.status = 'stopped';
+      task.phase = 'stopped';
+      task.streamingText = undefined;
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+      this.emitState();
+    }
+    return { ok: true };
+  }
+
+  deleteTask(taskId: string): void {
+    this.abortControllers.get(taskId)?.abort();
+    this.store.deleteTask(taskId);
+    this.emitState();
+  }
+
+  clearTasks(): void {
+    for (const ctrl of this.abortControllers.values()) ctrl.abort();
+    this.abortControllers.clear();
+    this.store.clearTasks();
+    this.emitState();
+  }
+
+  async openInAgent(taskId: string): Promise<{ ok: boolean; error?: string }> {
+    const task = this.store.getTask(taskId);
+    if (!task) return { ok: false, error: `未找到任务线程: ${taskId}` };
+    const agent = this.store.getConfig().agents.find((a) => a.id === task.agentId);
+    if (!agent) return { ok: false, error: '未找到执行器配置' };
+    try {
+      await openAgentApp(agent, task.workDir || task.repoPath);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async sendTaskMessage(taskId: string, message: string): Promise<{ ok: boolean; error?: string }> {
+    const task = this.store.getTask(taskId);
+    if (!task) return { ok: false, error: `未找到任务线程: ${taskId}` };
+    return this.continueTaskWithAgent({
+      taskId,
+      agentId: task.agentId,
+      mode: task.mode,
+      model: task.model,
+      reasoningEffort: task.reasoningEffort,
+      message,
+    });
+  }
+
+  async continueTaskWithAgent(params: {
+    taskId: string;
+    agentId: string;
+    mode?: DispatchMode;
+    model?: string;
+    reasoningEffort?: AgentConfig['reasoningEffort'];
+    message?: string;
+    startFresh?: boolean;
+  }): Promise<{ ok: boolean; task?: DeliveryTask; error?: string }> {
+    const task = this.store.getTask(params.taskId);
+    if (!task) return { ok: false, error: `未找到任务线程: ${params.taskId}` };
+    const cfg = this.store.getConfig();
+    const baseAgent = cfg.agents.find((a) => a.id === params.agentId);
+    if (!baseAgent) return { ok: false, error: `未找到执行器: ${params.agentId}` };
+
+    const effectiveAgent: AgentConfig = {
+      ...baseAgent,
+      ...(params.model !== undefined ? { model: params.model } : {}),
+      ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
+    };
+    const nextMode = params.mode || task.mode;
+    const switchedAgent = task.agentId !== baseAgent.id;
+    const mustStartFresh = Boolean(params.startFresh || switchedAgent || !task.sessionId);
+    const userText = (params.message || '').trim() || '请结合当前上下文继续推进修复、验证与闭环处理。';
+
+    task.agentId = baseAgent.id;
+    task.agentName = baseAgent.name;
+    task.agentKind = baseAgent.kind;
+    task.mode = nextMode;
+    task.model = resolveEffectiveAgentModel(effectiveAgent) || undefined;
+    task.reasoningEffort = effectiveAgent.reasoningEffort;
+    task.error = undefined;
+    task.messages.push({ role: 'user', text: userText, createdAt: new Date().toISOString() });
+    task.status = 'running';
+    task.phase = 'investigating';
+    task.runStartedAt = new Date().toISOString();
+    task.updatedAt = task.runStartedAt;
+    if (mustStartFresh) {
+      task.sessionId = undefined;
+    }
+    this.store.upsertTask(task);
+    this.emitState();
+
+    this.enqueueTask(async () => {
+      const ctrl = new AbortController();
+      this.abortControllers.set(task.id, ctrl);
+      const startMs = Date.now();
+      try {
+        let out: {
+          sessionId?: string;
+          workDir?: string;
+          status: 'running' | 'completed';
+          assistantText?: string;
+          rawLog?: string;
+          steps?: DeliveryTask['streamingSteps'];
+        };
+
+        if (mustStartFresh) {
+          const detail = await this.getIssueDetail(task.issueKey).catch(() => ({
+            ...this.store.getIssue(task.issueKey)!,
+            descriptionText: task.issueTitle,
+            attachments: [],
+          }));
+          const historySnippet = task.messages
+            .slice(-6, -1)
+            .map((m) => `[${m.role}] ${m.text.slice(0, 600)}`)
+            .join('\n\n');
+          const prompt = historySnippet
+            ? `此前线程排查上下文摘要：\n${historySnippet}\n\n当前追加指令：\n${userText}`
+            : userText;
+          out = await runAgentStart({
+            agent: effectiveAgent,
+            repoPath: task.workDir || task.repoPath,
+            extraDirs: task.extraRepoPaths,
+            mode: nextMode,
+            baseBranch: task.baseBranch,
+            branchName: task.branchName,
+            issue: detail,
+            prompt,
+            extraEnv: this.buildAgentMcpEnv(task),
+            mcpBridgeScriptPath: this.bridgeScriptPath,
+            signal: ctrl.signal,
+            onProgress: (rawSnippet, streamingText, streamingSteps) => {
+              task.rawLog = rawSnippet;
+              if (streamingText !== undefined) task.streamingText = streamingText;
+              if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
+              this.emitState();
+            },
+          });
+        } else {
+          out = await runAgentFollowUp({
+            agent: effectiveAgent,
+            sessionId: task.sessionId!,
+            workDir: task.workDir || task.repoPath,
+            extraDirs: task.extraRepoPaths,
+            mode: nextMode,
+            message: userText,
+            extraEnv: this.buildAgentMcpEnv(task),
+            mcpBridgeScriptPath: this.bridgeScriptPath,
+            signal: ctrl.signal,
+            onProgress: (rawSnippet, streamingText, streamingSteps) => {
+              task.rawLog = rawSnippet;
+              if (streamingText !== undefined) task.streamingText = streamingText;
+              if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
+              this.emitState();
+            },
+          });
+        }
+
+        const durationMs = Date.now() - startMs;
+        task.sessionId = out.sessionId || task.sessionId;
+        if (out.workDir) task.workDir = out.workDir;
+        task.lastDurationMs = durationMs;
+        task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+        task.streamingText = undefined;
+        task.streamingSteps = undefined;
+        if (out.rawLog) task.rawLog = out.rawLog;
+        if (out.assistantText) {
+          task.summary = out.assistantText.slice(0, 800);
+          task.messages.push({
+            role: 'assistant',
+            text: out.assistantText,
+            createdAt: new Date().toISOString(),
+            steps: out.steps,
+            meta: {
+              agentName: effectiveAgent.name,
+              agentKind: effectiveAgent.kind,
+              model: task.model,
+              reasoningEffort: task.reasoningEffort,
+              mode: nextMode,
+              durationMs,
+            },
+          });
+        }
+        const stillWaiting = this.policyGate
+          .listApprovals()
+          .some((a) => a.taskId === task.id && a.status === 'pending');
+        task.status = stillWaiting ? 'waiting_approval' : out.status;
+        task.phase = stillWaiting
+          ? 'waiting_approval'
+          : out.status === 'completed'
+            ? 'completed'
+            : 'investigating';
+        task.updatedAt = new Date().toISOString();
+        this.store.upsertTask(task);
+        if (task.status === 'completed') this.cb.onTaskFinished?.(task);
+      } catch (err) {
+        task.status = isAbortError(err) ? 'stopped' : 'failed';
+        task.phase = task.status;
+        if (!isAbortError(err)) task.error = err instanceof Error ? err.message : String(err);
+        task.streamingText = undefined;
+        task.updatedAt = new Date().toISOString();
+        this.store.upsertTask(task);
+        if (task.status === 'failed') this.cb.onTaskFinished?.(task);
+      } finally {
+        this.abortControllers.delete(task.id);
+        this.emitState();
+      }
+    });
+
+    return { ok: true, task };
   }
 
   /**
@@ -852,6 +1162,15 @@ export class AgentiOrchestrator {
         this.store.upsertDeployment(record);
         this.emitState();
       },
+      onLog: (entry) => {
+        this.cb.onDeployLog?.({
+          deploymentId: recId,
+          serviceId: service.id,
+          serviceName: service.name,
+          taskId,
+          entry,
+        });
+      },
       onSteps: (steps) => {
         record.status = 'running';
         record.steps = steps;
@@ -958,6 +1277,37 @@ export class AgentiOrchestrator {
       scopeServiceIds: params.serviceIds,
       isUnmergedWorktree: params.isWorktree,
     });
+  }
+
+  getDependencyGraph(): DependencyEdge[] {
+    return buildServiceDependencyGraph(this.store.getConfig().services);
+  }
+
+  async testServer(server: ServerConnectionConfig): Promise<{
+    ok: boolean;
+    message: string;
+    dockerVersion?: string;
+  }> {
+    return testServerConnection(server);
+  }
+
+  async syncStartShServices(params: {
+    serverId: string;
+    containerName: string;
+    startShPath: string;
+  }): Promise<{ ok: boolean; services?: StartShServiceItem[]; error?: string }> {
+    const server = this.store.getConfig().servers.find((s) => s.id === params.serverId);
+    if (!server) return { ok: false, error: `未找到服务器配置: ${params.serverId}` };
+    const session = new SshSession(server);
+    try {
+      await session.connect();
+      const services = await session.syncStartShServices(params.containerName, params.startShPath);
+      return { ok: true, services };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      session.close();
+    }
   }
 
   private createMcpBackend(): AgentiMcpBackend {

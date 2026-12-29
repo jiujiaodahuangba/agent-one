@@ -164,3 +164,86 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
     },
   ];
 }
+
+/**
+ * Safely register Agenti's stdio MCP bridge into supported local client config files
+ * (non-destructive merge preserving all existing MCP servers and settings).
+ */
+export function registerMcpClientConfig(
+  client: McpClientRegistrationStatus['client'],
+  bridgeScriptPath: string,
+): { ok: boolean; message: string; statuses: McpClientRegistrationStatus[] } {
+  const home = os.homedir();
+
+  if (client === 't3') {
+    return {
+      ok: false,
+      message: 'T3 Code 请复制右侧 JSON 片段并在 T3 Code 设置中注册 MCP Server',
+      statuses: inspectMcpClientRegistrations(bridgeScriptPath),
+    };
+  }
+
+  try {
+    if (client === 'codex') {
+      const tomlPath = path.join(home, '.codex', 'config.toml');
+      fs.mkdirSync(path.dirname(tomlPath), { recursive: true });
+      let content = fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '';
+      const block = buildCodexTomlSnippet(bridgeScriptPath);
+      if (/\[mcp_servers\.agenti\]/i.test(content)) {
+        content = content.replace(
+          /\[mcp_servers\.agenti\][\s\S]*?(?=\r?\n\[|\s*$)/i,
+          block,
+        );
+      } else {
+        content = `${content.trimEnd()}${content.trim() ? '\n\n' : ''}${block}\n`;
+      }
+      fs.writeFileSync(tomlPath, content, 'utf8');
+      return {
+        ok: true,
+        message: `已写入 Codex MCP 配置: ${tomlPath}`,
+        statuses: inspectMcpClientRegistrations(bridgeScriptPath),
+      };
+    }
+
+    const jsonTargetMap: Record<string, string> = {
+      claude: path.join(home, '.claude.json'),
+      antigravity: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
+      codebuddy: path.join(home, '.codebuddy', 'mcp.json'),
+      cursor: path.join(home, '.cursor', 'mcp.json'),
+    };
+    const filePath = jsonTargetMap[client];
+    if (!filePath) {
+      return {
+        ok: false,
+        message: `不支持的客户端: ${client}`,
+        statuses: inspectMcpClientRegistrations(bridgeScriptPath),
+      };
+    }
+
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    let parsed: Record<string, any> = {};
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, 'utf8').trim();
+      if (raw) parsed = JSON.parse(raw);
+    }
+    if (!parsed.mcpServers || typeof parsed.mcpServers !== 'object') {
+      parsed.mcpServers = {};
+    }
+    parsed.mcpServers.agenti = {
+      command: 'node',
+      args: [bridgeScriptPath],
+    };
+    fs.writeFileSync(filePath, JSON.stringify(parsed, null, 2), 'utf8');
+    return {
+      ok: true,
+      message: `已写入 MCP 配置: ${filePath}`,
+      statuses: inspectMcpClientRegistrations(bridgeScriptPath),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `写入 MCP 配置失败: ${err instanceof Error ? err.message : String(err)}`,
+      statuses: inspectMcpClientRegistrations(bridgeScriptPath),
+    };
+  }
+}

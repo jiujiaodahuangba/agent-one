@@ -1,21 +1,50 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AgentiApi, AgentiSnapshot } from '../shared/types';
+import type {
+  AgentHealthStatus,
+  AgentiApi,
+  AgentiSnapshot,
+  DeployStreamLogPayload,
+  ResolvedTheme,
+  ToastPayload,
+} from '../shared/types';
 
 const api: AgentiApi = {
   platform: process.platform,
   getSnapshot: () => ipcRenderer.invoke('agenti:getSnapshot'),
   getResolvedTheme: () => ipcRenderer.invoke('agenti:getResolvedTheme'),
+  onThemeChanged: (cb: (theme: ResolvedTheme) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, theme: ResolvedTheme) => cb(theme);
+    ipcRenderer.on('agenti:themeUpdated', h);
+    return () => ipcRenderer.removeListener('agenti:themeUpdated', h);
+  },
   saveConfig: (config) => ipcRenderer.invoke('agenti:saveConfig', config),
   importLegacyConfigs: () => ipcRenderer.invoke('agenti:importLegacyConfigs'),
+  testSource: (source) => ipcRenderer.invoke('agenti:testSource', source),
+  getSourceUsers: (params) => ipcRenderer.invoke('agenti:getSourceUsers', params),
   checkNow: () => ipcRenderer.invoke('agenti:checkNow'),
   toggleMonitor: (enabled) => ipcRenderer.invoke('agenti:toggleMonitor', enabled),
   getIssueDetail: (issueKey) => ipcRenderer.invoke('agenti:getIssueDetail', issueKey),
+  parkIssue: (params) => ipcRenderer.invoke('agenti:parkIssue', params),
+  unparkIssue: (issueKey) => ipcRenderer.invoke('agenti:unparkIssue', issueKey),
   getIssueWorkflowMeta: (params) => ipcRenderer.invoke('agenti:getIssueWorkflowMeta', params),
   handoffIssue: (params) => ipcRenderer.invoke('agenti:handoffIssue', params),
+  setDefaultWorkflowAssignee: (params) => ipcRenderer.invoke('agenti:setDefaultWorkflowAssignee', params),
+  saveRoleAssignee: (params) => ipcRenderer.invoke('agenti:saveRoleAssignee', params),
+  deleteRoleAssignee: (params) => ipcRenderer.invoke('agenti:deleteRoleAssignee', params),
   dispatchIssue: (params) => ipcRenderer.invoke('agenti:dispatchIssue', params),
+  refreshTask: (taskId) => ipcRenderer.invoke('agenti:refreshTask', taskId),
+  sendTaskMessage: (taskId, message) => ipcRenderer.invoke('agenti:sendTaskMessage', taskId, message),
+  continueTaskWithAgent: (params) => ipcRenderer.invoke('agenti:continueTaskWithAgent', params),
+  stopTask: (taskId) => ipcRenderer.invoke('agenti:stopTask', taskId),
+  deleteTask: (taskId) => ipcRenderer.invoke('agenti:deleteTask', taskId),
+  clearTasks: () => ipcRenderer.invoke('agenti:clearTasks'),
+  openInAgent: (taskId) => ipcRenderer.invoke('agenti:openInAgent', taskId),
   approveRequest: (params) => ipcRenderer.invoke('agenti:approveRequest', params),
   rejectRequest: (params) => ipcRenderer.invoke('agenti:rejectRequest', params),
   detectImpact: (params) => ipcRenderer.invoke('agenti:detectImpact', params),
+  getDependencyGraph: () => ipcRenderer.invoke('agenti:getDependencyGraph'),
+  testServerConnection: (server) => ipcRenderer.invoke('agenti:testServerConnection', server),
+  syncStartShServices: (params) => ipcRenderer.invoke('agenti:syncStartShServices', params),
   inspectService: (serviceId) => ipcRenderer.invoke('agenti:inspectService', serviceId),
   dryRunDeploy: (serviceId) => ipcRenderer.invoke('agenti:dryRunDeploy', serviceId),
   runDeploy: (params) => ipcRenderer.invoke('agenti:runDeploy', params),
@@ -23,12 +52,60 @@ const api: AgentiApi = {
   rollbackService: (params) => ipcRenderer.invoke('agenti:rollbackService', params),
   checkServiceStatus: (serviceId) => ipcRenderer.invoke('agenti:checkServiceStatus', serviceId),
   fetchServiceLogs: (params) => ipcRenderer.invoke('agenti:fetchServiceLogs', params),
-  getMcpRegistrationStatus: () => ipcRenderer.invoke('agenti:getMcpRegistrationStatus'),
-  onStateUpdated: (cb: (snapshot: AgentiSnapshot) => void) => {
-    const handler = (_e: Electron.IpcRendererEvent, snapshot: AgentiSnapshot) => cb(snapshot);
-    ipcRenderer.on('agenti:stateUpdated', handler);
-    return () => ipcRenderer.removeListener('agenti:stateUpdated', handler);
+  listGitBranches: (repoPath) => ipcRenderer.invoke('agenti:listGitBranches', repoPath),
+  getRepoDiffSummary: (workDir, baseBranch) =>
+    ipcRenderer.invoke('agenti:getRepoDiffSummary', workDir, baseBranch),
+  getRepoFileDiff: (params) => ipcRenderer.invoke('agenti:getRepoFileDiff', params),
+  checkAgentsHealth: (agents, options) =>
+    ipcRenderer.invoke('agenti:checkAgentsHealth', agents, options),
+  onAgentHealthUpdated: (cb: (items: AgentHealthStatus[]) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, items: AgentHealthStatus[]) => cb(items);
+    ipcRenderer.on('agenti:agentHealthUpdated', h);
+    return () => ipcRenderer.removeListener('agenti:agentHealthUpdated', h);
   },
+  getMcpRegistrationStatus: () => ipcRenderer.invoke('agenti:getMcpRegistrationStatus'),
+  registerMcpClient: (client) => ipcRenderer.invoke('agenti:registerMcpClient', client),
+  openPath: (targetPath) => ipcRenderer.invoke('agenti:openPath', targetPath),
+  openExternal: (url) => ipcRenderer.invoke('agenti:openExternal', url),
+  selectFolder: () => ipcRenderer.invoke('agenti:selectFolder'),
+  selectFile: () => ipcRenderer.invoke('agenti:selectFile'),
+  testToast: (kind) => ipcRenderer.invoke('agenti:testToast', kind),
+  clearLogs: () => ipcRenderer.invoke('agenti:clearLogs'),
+  onStateUpdated: (cb: (snapshot: AgentiSnapshot) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, snapshot: AgentiSnapshot) => cb(snapshot);
+    ipcRenderer.on('agenti:stateUpdated', h);
+    return () => ipcRenderer.removeListener('agenti:stateUpdated', h);
+  },
+  onDeployLog: (cb: (payload: DeployStreamLogPayload) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, payload: DeployStreamLogPayload) => cb(payload);
+    ipcRenderer.on('agenti:deployLog', h);
+    return () => ipcRenderer.removeListener('agenti:deployLog', h);
+  },
+  onFocusIssue: (cb: (issueKey: string) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, issueKey: string) => cb(issueKey);
+    ipcRenderer.on('agenti:focusIssue', h);
+    return () => ipcRenderer.removeListener('agenti:focusIssue', h);
+  },
+  onFocusTask: (cb: (taskId: string) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, taskId: string) => cb(taskId);
+    ipcRenderer.on('agenti:focusTask', h);
+    return () => ipcRenderer.removeListener('agenti:focusTask', h);
+  },
+  // Toast Window
+  onToastPayload: (cb: (payload: ToastPayload) => void) => {
+    const h = (_e: Electron.IpcRendererEvent, payload: ToastPayload) => cb(payload);
+    ipcRenderer.on('agenti:toastPayload', h);
+    return () => ipcRenderer.removeListener('agenti:toastPayload', h);
+  },
+  toastReady: () => ipcRenderer.send('agenti:toastReady'),
+  toastClose: () => ipcRenderer.send('agenti:toastClose'),
+  toastSetPaused: (paused) => ipcRenderer.send('agenti:toastSetPaused', paused),
+  toastOpenIssue: (issueKey) => ipcRenderer.send('agenti:toastOpenIssue', issueKey),
+  toastOpenTask: (taskId) => ipcRenderer.send('agenti:toastOpenTask', taskId),
+  toastDispatchIssue: (issueKey) => ipcRenderer.invoke('agenti:toastDispatchIssue', issueKey),
+  toastParkIssue: (issueKey) => ipcRenderer.invoke('agenti:toastParkIssue', issueKey),
+  toastApproveRequest: (approvalId) => ipcRenderer.invoke('agenti:toastApproveRequest', approvalId),
+  toastRejectRequest: (approvalId) => ipcRenderer.invoke('agenti:toastRejectRequest', approvalId),
 };
 
 contextBridge.exposeInMainWorld('agenti', api);

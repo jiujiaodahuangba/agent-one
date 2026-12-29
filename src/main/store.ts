@@ -523,6 +523,58 @@ export class AppStore {
     return this.data.workflowPrefs.roleAssigneesBySource?.[sourceId] || [];
   }
 
+  setDefaultWorkflowAssignee(
+    sourceId: string,
+    action: 'resolve' | 'assign',
+    contact: IssueUserOption | null,
+  ): void {
+    if (!sourceId) return;
+    const map =
+      action === 'resolve'
+        ? this.data.workflowPrefs.defaultResolveAssigneeBySource
+        : this.data.workflowPrefs.defaultAssignAssigneeBySource;
+    if (!contact || !contact.value?.trim()) {
+      delete map[sourceId];
+    } else {
+      map[sourceId] = {
+        value: contact.value.trim(),
+        label: (contact.label || contact.value).trim(),
+        account: (contact.account || contact.value).trim(),
+        ...(typeof contact.numericId === 'number' ? { numericId: contact.numericId } : {}),
+        ...(contact.role ? { role: contact.role } : {}),
+      };
+    }
+    this.persist();
+  }
+
+  saveRoleAssignee(
+    sourceId: string,
+    entry: Omit<RoleAssigneeEntry, 'id'> & { id?: string },
+  ): RoleAssigneeEntry {
+    const list = this.data.workflowPrefs.roleAssigneesBySource[sourceId] || [];
+    const saved: RoleAssigneeEntry = {
+      id: entry.id || `role-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      roleKey: (entry.roleKey || 'other').trim(),
+      roleLabel: (entry.roleLabel || entry.roleKey || '其他').trim(),
+      responsibility: entry.responsibility?.trim() || undefined,
+      value: entry.value.trim(),
+      label: (entry.label || entry.value).trim(),
+      account: (entry.account || entry.value).trim(),
+    };
+    const idx = list.findIndex((r) => r.id === saved.id);
+    if (idx >= 0) list[idx] = saved;
+    else list.push(saved);
+    this.data.workflowPrefs.roleAssigneesBySource[sourceId] = list;
+    this.persist();
+    return saved;
+  }
+
+  deleteRoleAssignee(sourceId: string, entryId: string): void {
+    const list = this.data.workflowPrefs.roleAssigneesBySource[sourceId] || [];
+    this.data.workflowPrefs.roleAssigneesBySource[sourceId] = list.filter((r) => r.id !== entryId);
+    this.persist();
+  }
+
   // ---- Tasks ----
   getTasks(): DeliveryTask[] {
     return this.data.tasks;
@@ -547,6 +599,11 @@ export class AppStore {
 
   deleteTask(taskId: string): void {
     this.data.tasks = this.data.tasks.filter((t) => t.id !== taskId);
+    this.persist();
+  }
+
+  clearTasks(): void {
+    this.data.tasks = [];
     this.persist();
   }
 

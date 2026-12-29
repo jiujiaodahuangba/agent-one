@@ -993,6 +993,50 @@ export interface AppConfig {
   };
 }
 
+export interface ToastTaskEvent {
+  taskId: string;
+  issueKey: string;
+  externalId: string;
+  sourceName: string;
+  issueTitle: string;
+  agentName: string;
+  status: 'completed' | 'failed';
+  branchName?: string;
+  summary?: string;
+  error?: string;
+}
+
+export interface ToastApprovalEvent {
+  approvalId: string;
+  taskId: string;
+  kind: ApprovalKind;
+  title: string;
+  reason: string;
+  services?: string[];
+  files?: string[];
+}
+
+export interface ToastPayload {
+  id: string;
+  kind: 'issue' | 'task' | 'approval';
+  title: string;
+  subtitle: string;
+  durationSeconds: number;
+  playSound: boolean;
+  theme: ResolvedTheme;
+  events: IssueChangeEvent[];
+  taskEvent?: ToastTaskEvent;
+  approvalEvent?: ToastApprovalEvent;
+}
+
+export interface DeployStreamLogPayload {
+  deploymentId: string;
+  serviceId: string;
+  serviceName: string;
+  taskId?: string;
+  entry: DeployLogEntry;
+}
+
 export interface AgentiSnapshot {
   config: AppConfig;
   issues: IssueItem[];
@@ -1009,16 +1053,41 @@ export interface AgentiApi {
   platform: string;
   getSnapshot: () => Promise<AgentiSnapshot>;
   getResolvedTheme: () => Promise<ResolvedTheme>;
+  onThemeChanged: (cb: (theme: ResolvedTheme) => void) => () => void;
   saveConfig: (config: AppConfig) => Promise<{ ok: boolean; config: AppConfig; error?: string }>;
   importLegacyConfigs: () => Promise<{ ok: boolean; summary?: LegacyMigrationSummary; error?: string }>;
+  testSource: (source: IssueSourceConfig) => Promise<{ ok: boolean; message: string; count?: number }>;
+  getSourceUsers: (params: {
+    sourceId: string;
+    force?: boolean;
+  }) => Promise<{ ok: boolean; users: IssueUserOption[]; warning?: string; error?: string }>;
   checkNow: () => Promise<{ ok: boolean; issueCount?: number; changes?: number; error?: string }>;
   toggleMonitor: (enabled: boolean) => Promise<MonitorStatus>;
   getIssueDetail: (issueKey: string) => Promise<{ ok: boolean; detail?: IssueDetail; error?: string }>;
+  parkIssue: (params: {
+    issueKey: string;
+    note?: string;
+    resumeAt?: string | null;
+  }) => Promise<{ ok: boolean; parked?: ParkedIssueInfo; error?: string }>;
+  unparkIssue: (issueKey: string) => Promise<{ ok: boolean; error?: string }>;
   getIssueWorkflowMeta: (params: {
     issueKey: string;
     taskId?: string;
   }) => Promise<{ ok: boolean; meta?: IssueWorkflowMeta; error?: string }>;
   handoffIssue: (params: IssueHandoffRequest) => Promise<IssueHandoffResult>;
+  setDefaultWorkflowAssignee: (params: {
+    sourceId: string;
+    action: IssueHandoffAction;
+    contact: IssueUserOption | null;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  saveRoleAssignee: (params: {
+    sourceId: string;
+    entry: Omit<RoleAssigneeEntry, 'id'> & { id?: string };
+  }) => Promise<{ ok: boolean; entry?: RoleAssigneeEntry; error?: string }>;
+  deleteRoleAssignee: (params: {
+    sourceId: string;
+    entryId: string;
+  }) => Promise<{ ok: boolean }>;
   dispatchIssue: (params: {
     issueKey: string;
     ruleId?: string;
@@ -1032,6 +1101,21 @@ export interface AgentiApi {
     promptTemplateId?: string;
     extraPrompt?: string;
   }) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
+  refreshTask: (taskId: string) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
+  sendTaskMessage: (taskId: string, message: string) => Promise<{ ok: boolean; error?: string }>;
+  continueTaskWithAgent: (params: {
+    taskId: string;
+    agentId: string;
+    mode?: DispatchMode;
+    model?: string;
+    reasoningEffort?: AgentConfig['reasoningEffort'];
+    message?: string;
+    startFresh?: boolean;
+  }) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
+  stopTask: (taskId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteTask: (taskId: string) => Promise<void>;
+  clearTasks: () => Promise<void>;
+  openInAgent: (taskId: string) => Promise<{ ok: boolean; error?: string }>;
   approveRequest: (params: {
     approvalId: string;
     userNote?: string;
@@ -1046,6 +1130,17 @@ export interface AgentiApi {
     workMode?: DispatchMode;
     isWorktree?: boolean;
   }) => Promise<{ ok: boolean; impact?: ImpactAnalysisResult; error?: string }>;
+  getDependencyGraph: () => Promise<{ ok: boolean; edges: DependencyEdge[] }>;
+  testServerConnection: (server: ServerConnectionConfig) => Promise<{
+    ok: boolean;
+    message: string;
+    dockerVersion?: string;
+  }>;
+  syncStartShServices: (params: {
+    serverId: string;
+    containerName: string;
+    startShPath: string;
+  }) => Promise<{ ok: boolean; services?: StartShServiceItem[]; error?: string }>;
   inspectService: (serviceId: string) => Promise<{ ok: boolean; inspect?: ServiceInspectResult; error?: string }>;
   dryRunDeploy: (serviceId: string) => Promise<{ ok: boolean; plan?: DeployPlan; error?: string }>;
   runDeploy: (params: {
@@ -1053,6 +1148,7 @@ export interface AgentiApi {
     taskId?: string;
     skipBuild?: boolean;
     skipHealthCheck?: boolean;
+    installLocally?: boolean;
   }) => Promise<DeployResult>;
   listServiceBackups: (serviceId: string) => Promise<{ ok: boolean; backups?: BackupEntry[]; error?: string }>;
   rollbackService: (params: {
@@ -1066,8 +1162,44 @@ export interface AgentiApi {
     serviceId: string;
     lines?: number;
   }) => Promise<{ ok: boolean; logs?: string; error?: string }>;
+  listGitBranches: (repoPath: string) => Promise<GitBranchesResult>;
+  getRepoDiffSummary: (workDir: string, baseBranch?: string) => Promise<GitDiffSummaryResult>;
+  getRepoFileDiff: (params: {
+    workDir: string;
+    filePath: string;
+    scope: 'working-tree' | 'branch-commits';
+    baseRef?: string;
+  }) => Promise<GitFileDiffResult>;
+  checkAgentsHealth: (
+    agents?: AgentConfig[],
+    options?: { force?: boolean },
+  ) => Promise<AgentHealthStatus[]>;
+  onAgentHealthUpdated: (cb: (items: AgentHealthStatus[]) => void) => () => void;
   getMcpRegistrationStatus: () => Promise<McpClientRegistrationStatus[]>;
+  registerMcpClient: (
+    client: McpClientRegistrationStatus['client'],
+  ) => Promise<{ ok: boolean; message: string; statuses?: McpClientRegistrationStatus[] }>;
+  openPath: (targetPath: string) => Promise<void>;
+  openExternal: (url: string) => Promise<void>;
+  selectFolder: () => Promise<string | null>;
+  selectFile: () => Promise<string | null>;
+  testToast: (kind?: ToastPayload['kind']) => Promise<void>;
+  clearLogs: () => Promise<void>;
   onStateUpdated: (cb: (snapshot: AgentiSnapshot) => void) => () => void;
+  onDeployLog: (cb: (payload: DeployStreamLogPayload) => void) => () => void;
+  onFocusIssue: (cb: (issueKey: string) => void) => () => void;
+  onFocusTask: (cb: (taskId: string) => void) => () => void;
+  // Toast window bridge
+  onToastPayload: (cb: (payload: ToastPayload) => void) => () => void;
+  toastReady: () => void;
+  toastClose: () => void;
+  toastSetPaused: (paused: boolean) => void;
+  toastOpenIssue: (issueKey?: string) => void;
+  toastOpenTask: (taskId: string) => void;
+  toastDispatchIssue: (issueKey: string) => Promise<{ ok: boolean; error?: string }>;
+  toastParkIssue: (issueKey: string) => Promise<{ ok: boolean; error?: string }>;
+  toastApproveRequest: (approvalId: string) => Promise<{ ok: boolean; error?: string }>;
+  toastRejectRequest: (approvalId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 declare global {

@@ -1,15 +1,9 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import '../styles.css';
+import { ToastApp } from './ToastApp';
 
-function ToastPlaceholder() {
-  return (
-    <div style={{ fontFamily: 'system-ui, sans-serif', padding: 12 }}>
-      Agenti Toast
-    </div>
-  );
-}
-
-const el = document.getElementById('root');
-if (el) {
-  createRoot(el).render(<ToastPlaceholder />);
+const root = document.getElementById('root');
+if (root) {
+  createRoot(root).render(<ToastApp />);
 }
