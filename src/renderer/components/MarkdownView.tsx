@@ -133,6 +133,11 @@ export function MarkdownView({ content, baseDir }: { content: string; baseDir?: 
             }
             return <code className="inline-code">{rawText}</code>;
           },
+          table: ({ children }) => (
+            <div className="md-table-wrap">
+              <table>{children}</table>
+            </div>
+          ),
           pre: ({ children }) => <>{children}</>,
         }}
       >

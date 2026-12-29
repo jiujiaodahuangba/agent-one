@@ -53,6 +53,16 @@ exports.default = async function afterPack(context) {
   }
 
   res.outputResource(exe);
-  fs.writeFileSync(exePath, Buffer.from(exe.generate()));
+  const outBuf = Buffer.from(exe.generate());
+  for (let attempt = 1; attempt <= 12; attempt++) {
+    try {
+      fs.writeFileSync(exePath, outBuf);
+      break;
+    } catch (err) {
+      const retryable = err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES');
+      if (!retryable || attempt === 12) throw err;
+      await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
+  }
   console.log(`[afterPack] Embedded icon & version info into ${exePath}`);
 };

@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   ExternalLink,
   FileDiff,
   FolderOpen,
@@ -43,7 +45,7 @@ import type {
 } from '../../shared/types';
 import { IssueHandoffModal } from './IssueHandoffModal';
 import { MarkdownView } from './MarkdownView';
-import { NoticeBanner, StatusPill } from './UiPrimitives';
+import { ConfirmDialog, NoticeBanner, StatusPill } from './UiPrimitives';
 
 function StepTimeline({ steps }: { steps: TaskWorkStep[] }) {
   const [open, setOpen] = useState(false);
@@ -123,6 +125,11 @@ export function ThreadView({
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
   const [handoffAction, setHandoffAction] = useState<IssueHandoffAction | null>(null);
   const [showRawLog, setShowRawLog] = useState(false);
+  const [expandedInitialPrompt, setExpandedInitialPrompt] = useState(false);
+  const [copiedMsgIdx, setCopiedMsgIdx] = useState<number | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [pendingRollbackDep, setPendingRollbackDep] = useState<{ serviceId: string; serviceName: string } | null>(null);
+  const [liveElapsedMs, setLiveElapsedMs] = useState(0);
 
   // Live deploy logs bound to this task
   const [taskDeployLogs, setTaskDeployLogs] = useState<Record<string, DeployLogEntry[]>>({});
@@ -133,6 +140,7 @@ export function ThreadView({
   const [fileDiffText, setFileDiffText] = useState<string>('');
   const [loadingDiff, setLoadingDiff] = useState(false);
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -142,6 +150,7 @@ export function ThreadView({
     setComposerMode(task.mode);
     setExpandedFile(null);
     setFileDiffText('');
+    setExpandedInitialPrompt(false);
   }, [task.id]);
 
   useEffect(() => {
@@ -252,6 +261,19 @@ export function ThreadView({
   };
 
   const isRunning = task.status === 'running' || task.status === 'queued';
+
+  useEffect(() => {
+    if (!isRunning || !task.runStartedAt) {
+      setLiveElapsedMs(0);
+      return;
+    }
+    const startTs = Date.parse(task.runStartedAt);
+    if (Number.isNaN(startTs)) return;
+    const update = () => setLiveElapsedMs(Math.max(0, Date.now() - startTs));
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [isRunning, task.runStartedAt]);
 
   return (
     <div className="thread-layout">
@@ -365,7 +387,11 @@ export function ThreadView({
           {formatAutonomyLabel(task.autonomyLevel)}
         </StatusPill>
         <StatusPill>{formatModeShortLabel(task.mode)}</StatusPill>
-        {task.totalDurationMs ? (
+        {isRunning && liveElapsedMs > 0 ? (
+          <StatusPill tone="accent">
+            <Clock size={11} /> 运行中 {formatDuration(liveElapsedMs)}
+          </StatusPill>
+        ) : task.totalDurationMs ? (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <Clock size={12} /> {formatDuration(task.totalDurationMs)}
           </span>
@@ -376,7 +402,16 @@ export function ThreadView({
       </div>
 
       {/* Scrollable Thread Canvas */}
-      <div className="thread-messages">
+      <div
+        ref={scrollContainerRef}
+        className="thread-messages"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          setShowScrollBottom(distFromBottom > 180);
+        }}
+      >
+        <div className="thread-messages-inner">
         {notice && (
           <NoticeBanner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />
         )}
@@ -545,15 +580,9 @@ export function ThreadView({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={async () => {
-                        if (!window.confirm(`确认将 ${dep.serviceName} 回滚至最近一份备份？`)) return;
-                        const res = await window.agenti.rollbackService({
-                          serviceId: dep.serviceId,
-                          latest: true,
-                          taskId: task.id,
-                        });
-                        setNotice({ tone: res.ok ? 'success' : 'error', text: res.summary });
-                      }}
+                      onClick={() =>
+                        setPendingRollbackDep({ serviceId: dep.serviceId, serviceName: dep.serviceName })
+                      }
                     >
                       <RotateCcw size={12} /> 一键回滚
                     </button>
@@ -594,31 +623,80 @@ export function ThreadView({
           })}
 
         {/* Conversation Messages */}
-        {task.messages.map((m, idx) => (
-          <div key={idx} className={`msg-bubble ${m.role}`}>
-            {m.role !== 'system' && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginBottom: 6,
-                  fontSize: 11.5,
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <span style={{ fontWeight: 600 }}>
-                  {m.role === 'user' ? '用户指令' : m.meta?.agentName || task.agentName}
-                  {m.meta?.model ? ` · ${m.meta.model}` : ''}
-                  {m.meta?.durationMs ? ` · ${formatDuration(m.meta.durationMs)}` : ''}
-                </span>
-                <span>{new Date(m.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
-              </div>
-            )}
-            {m.steps && m.steps.length > 0 && <StepTimeline steps={m.steps} />}
-            <MarkdownView content={m.text} baseDir={task.workDir || task.repoPath} />
-          </div>
-        ))}
+        {task.messages.map((m, idx) => {
+          const isInitialLongPrompt = idx === 0 && m.role === 'user' && m.text.length > 360;
+          const firstLine = m.text.split(/\r?\n/)[0] || '初始派发指令';
+          return (
+            <div key={idx} className={`msg-bubble ${m.role}`}>
+              {m.role !== 'system' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginBottom: isInitialLongPrompt && !expandedInitialPrompt ? 0 : 6,
+                    fontSize: 11.5,
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <span style={{ fontWeight: 600 }}>
+                    {m.role === 'user'
+                      ? isInitialLongPrompt
+                        ? `初始派发指令 · ${firstLine}`
+                        : '用户指令'
+                      : m.meta?.agentName || task.agentName}
+                    {m.meta?.model ? ` · ${m.meta.model}` : ''}
+                    {m.meta?.durationMs ? ` · ${formatDuration(m.meta.durationMs)}` : ''}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {isInitialLongPrompt && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ height: 22, padding: '0 6px' }}
+                        onClick={() => setExpandedInitialPrompt((v) => !v)}
+                      >
+                        {expandedInitialPrompt ? '收起指令' : '展开完整派发指令'}
+                      </button>
+                    )}
+                    <span>{new Date(m.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+                  </div>
+                </div>
+              )}
+              {(!isInitialLongPrompt || expandedInitialPrompt) && (
+                <>
+                  {m.steps && m.steps.length > 0 && <StepTimeline steps={m.steps} />}
+                  <MarkdownView content={m.text} baseDir={task.workDir || task.repoPath} />
+                  {m.role === 'assistant' && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'flex-end',
+                        marginTop: 8,
+                        paddingTop: 6,
+                        borderTop: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ height: 23, padding: '0 7px', fontSize: 11.5 }}
+                        onClick={() => {
+                          void navigator.clipboard.writeText(m.text);
+                          setCopiedMsgIdx(idx);
+                          setTimeout(() => setCopiedMsgIdx(null), 1500);
+                        }}
+                      >
+                        {copiedMsgIdx === idx ? <Check size={11} /> : <Copy size={11} />}
+                        {copiedMsgIdx === idx ? '已复制' : '复制全文'}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
 
         {/* Live Streaming Output */}
         {isRunning && (task.streamingText || (task.streamingSteps && task.streamingSteps.length > 0)) && (
@@ -720,6 +798,16 @@ export function ThreadView({
         )}
 
         <div ref={bottomRef} />
+        {showScrollBottom && (
+          <button
+            type="button"
+            className="btn btn-sm scroll-bottom-fab"
+            onClick={() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' })}
+          >
+            <ArrowDown size={13} /> 回到底部
+          </button>
+        )}
+        </div>
       </div>
 
       {/* Compact Single-Row Composer */}
@@ -764,6 +852,10 @@ export function ThreadView({
                 <option value="">
                   默认模型{selectedAgentHealth?.defaultModelHint ? ` (${selectedAgentHealth.defaultModelHint})` : ''}
                 </option>
+                {composerModel &&
+                  !(selectedAgentHealth?.detectedModels || []).some((m) => m.value === composerModel) && (
+                    <option value={composerModel}>{composerModel}</option>
+                  )}
                 {(selectedAgentHealth?.detectedModels || []).map((m) => (
                   <option key={m.value} value={m.value}>
                     {m.label}
@@ -827,6 +919,25 @@ export function ThreadView({
           workflowPrefs={workflowPrefs}
           onClose={() => setHandoffAction(null)}
           onCompleted={(msg) => setNotice({ tone: 'success', text: msg })}
+        />
+      )}
+      {pendingRollbackDep && (
+        <ConfirmDialog
+          title={`回滚服务 ${pendingRollbackDep.serviceName}`}
+          description={`确认将远端服务「${pendingRollbackDep.serviceName}」回滚至最近一份可用备份，并自动执行健康校验？`}
+          confirmLabel="确认回滚"
+          danger
+          onCancel={() => setPendingRollbackDep(null)}
+          onConfirm={async () => {
+            const target = pendingRollbackDep;
+            setPendingRollbackDep(null);
+            const res = await window.agenti.rollbackService({
+              serviceId: target.serviceId,
+              latest: true,
+              taskId: task.id,
+            });
+            setNotice({ tone: res.ok ? 'success' : 'error', text: res.summary });
+          }}
         />
       )}
     </div>

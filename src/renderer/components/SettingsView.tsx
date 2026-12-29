@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Download, Save, Settings, Trash2 } from 'lucide-react';
+import { Bell, Download, Save, Settings, Trash2, Webhook } from 'lucide-react';
 import type { AgentiSnapshot, AppConfig, ThemeMode } from '../../shared/types';
 import { NoticeBanner, StatusPill, ToggleSwitch } from './UiPrimitives';
 
@@ -31,7 +31,7 @@ export function SettingsView({
       const ok = await onSaveConfig(draft);
       if (ok) {
         setDirty(false);
-        setNotice({ tone: 'success', text: '系统设置已保存。' });
+        setNotice({ tone: 'success', text: '系统设置已保存并立即生效。' });
       }
     } finally {
       setSaving(false);
@@ -83,30 +83,10 @@ export function SettingsView({
       <div className="view-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {notice && <NoticeBanner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />}
 
-        {/* One-Click Legacy Migrator */}
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">从已有 BugPilot 与 Deploy 平滑迁移</h3>
-              <p className="card-desc">
-                读取本机 %APPDATA%\BugPilot 与 %APPDATA%\jar-docker-deployer 配置，自动合并来源、分工表、SSH 服务器、start.sh 服务资产并按仓库路径自动关联路由规则（不修改原应用数据）。
-              </p>
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={importing}
-              onClick={() => void handleImportLegacy()}
-            >
-              <Download size={14} /> {importing ? '正在迁移...' : '一键导入旧配置'}
-            </button>
-          </div>
-        </div>
-
-        {/* Appearance & App Behavior */}
+        {/*Appearance, Tray, Monitor & Toast Behavior */}
         <div className="card">
           <h3 className="card-title" style={{ marginBottom: 12 }}>
-            外观与桌面行为
+            外观、监控与桌面行为
           </h3>
           <div className="grid-3">
             <div className="field">
@@ -157,7 +137,82 @@ export function SettingsView({
             </div>
           </div>
 
+          <div className="grid-3" style={{ marginTop: 10 }}>
+            <div className="field">
+              <label className="field-label">桌面浮窗停留时长（秒，0 为常驻）</label>
+              <input
+                className="input input-sm"
+                type="number"
+                min={0}
+                max={600}
+                value={draft.toast.durationSeconds}
+                onChange={(e) =>
+                  mutate((c) => ({
+                    ...c,
+                    toast: { ...c.toast, durationSeconds: Math.max(0, Number(e.target.value) || 0) },
+                  }))
+                }
+              />
+            </div>
+            <div className="field">
+              <label className="field-label">默认本地代码仓库（可选）</label>
+              <input
+                className="input input-sm"
+                placeholder="未命中路由时的兜底仓库目录"
+                value={draft.dispatch.defaultRepoPath}
+                onChange={(e) =>
+                  mutate((c) => ({
+                    ...c,
+                    dispatch: { ...c.dispatch, defaultRepoPath: e.target.value },
+                  }))
+                }
+              />
+            </div>
+            <div className="field">
+              <label className="field-label">默认 Worktree 基线分支</label>
+              <input
+                className="input input-sm"
+                placeholder="HEAD / main / develop"
+                value={draft.dispatch.defaultWorktreeBase}
+                onChange={(e) =>
+                  mutate((c) => ({
+                    ...c,
+                    dispatch: { ...c.dispatch, defaultWorktreeBase: e.target.value },
+                  }))
+                }
+              />
+            </div>
+          </div>
+
           <div className="grid-2" style={{ marginTop: 12, gap: 10 }}>
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
+              <span style={{ fontSize: 12.5 }}>关闭窗口时最小化到系统托盘（保活本地 MCP 与监控）</span>
+              <ToggleSwitch
+                checked={draft.app.minimizeToTray}
+                onChange={(v) => mutate((c) => ({ ...c, app: { ...c.app, minimizeToTray: v } }))}
+              />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
+              <span style={{ fontSize: 12.5 }}>开机自启动</span>
+              <ToggleSwitch
+                checked={draft.app.openAtLogin}
+                onChange={(v) => mutate((c) => ({ ...c, app: { ...c.app, openAtLogin: v } }))}
+              />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
+              <span style={{ fontSize: 12.5 }}>检测到新增缺陷时弹出提醒浮窗</span>
+              <ToggleSwitch
+                checked={draft.monitor.notifyOnAdded}
+                onChange={(v) => mutate((c) => ({ ...c, monitor: { ...c.monitor, notifyOnAdded: v } }))}
+              />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
+              <span style={{ fontSize: 12.5 }}>缺陷状态变化时弹出提醒浮窗</span>
+              <ToggleSwitch
+                checked={draft.monitor.notifyOnStatusChange}
+                onChange={(v) => mutate((c) => ({ ...c, monitor: { ...c.monitor, notifyOnStatusChange: v } }))}
+              />
+            </label>
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
               <span style={{ fontSize: 12.5 }}>需要人工审批时弹出桌面置顶浮窗</span>
               <ToggleSwitch
@@ -173,15 +228,15 @@ export function SettingsView({
               />
             </label>
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
-              <span style={{ fontSize: 12.5 }}>开机自启动</span>
+              <span style={{ fontSize: 12.5 }}>提醒浮窗提示音</span>
               <ToggleSwitch
-                checked={draft.app.openAtLogin}
-                onChange={(v) => mutate((c) => ({ ...c, app: { ...c.app, openAtLogin: v } }))}
+                checked={draft.toast.playSound}
+                onChange={(v) => mutate((c) => ({ ...c, toast: { ...c.toast, playSound: v } }))}
               />
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
               <Bell size={14} />
-              <span style={{ fontSize: 12.5, marginRight: 'auto' }}>测试浮窗提醒</span>
+              <span style={{ fontSize: 12.5, marginRight: 'auto' }}>测试浮窗效果</span>
               <button type="button" className="btn btn-sm" onClick={() => void window.agenti.testToast('approval')}>
                 审批浮窗
               </button>
@@ -189,6 +244,62 @@ export function SettingsView({
                 完成浮窗
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* Local Webhook Receiver */}
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h3 className="card-title">
+                <Webhook size={15} style={{ marginRight: 6, verticalAlign: -2 }} />
+                本地 Webhook 推送接收器
+              </h3>
+              <p className="card-desc">
+                仅监听本机 127.0.0.1:{draft.webhook.port}，当前状态：
+                {snapshot.status.webhookListening ? ` 监听中 (${snapshot.status.webhookUrl})` : ' 未开启'}
+              </p>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <input
+                className="input input-sm"
+                type="number"
+                style={{ width: 96 }}
+                min={1024}
+                max={65535}
+                value={draft.webhook.port}
+                onChange={(e) =>
+                  mutate((c) => ({
+                    ...c,
+                    webhook: { ...c.webhook, port: Math.max(1024, Number(e.target.value) || 19886) },
+                  }))
+                }
+              />
+              <ToggleSwitch
+                checked={draft.webhook.enabled}
+                onChange={(v) => mutate((c) => ({ ...c, webhook: { ...c.webhook, enabled: v } }))}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Single Unified Legacy Migrator Entrypoint */}
+        <div className="card">
+          <div className="card-header" style={{ marginBottom: 0 }}>
+            <div>
+              <h3 className="card-title">一键导入旧配置（BugPilot + Deploy）</h3>
+              <p className="card-desc">
+                自动读取本机已有 BugPilot 与 Deploy 配置，无损合并缺陷来源、团队分工表、SSH 服务器与服务资产，并按仓库路径自动绑定路由规则（不修改旧软件数据）。
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              disabled={importing}
+              onClick={() => void handleImportLegacy()}
+            >
+              <Download size={14} /> {importing ? '正在迁移...' : '一键导入旧配置'}
+            </button>
           </div>
         </div>
 

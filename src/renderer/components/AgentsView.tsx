@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, CheckCircle2, FolderOpen, RefreshCw, Save, XCircle } from 'lucide-react';
+import { Bot, CheckCircle2, FolderOpen, Plus, RefreshCw, Save, Trash2, XCircle } from 'lucide-react';
 import type {
   AgentConfig,
   AgentHealthStatus,
@@ -48,6 +48,18 @@ export function AgentsView({
     }
   };
 
+  const addCustomAgent = () => {
+    const custom: AgentConfig = {
+      id: `agent-custom-${Date.now().toString(36)}`,
+      name: '自定义 CLI Agent',
+      kind: 'custom',
+      enabled: true,
+      cliPath: '',
+      customArgsTemplate: '--repo {{workDir}} --prompt-file {{promptFile}}',
+    };
+    mutate((c) => ({ ...c, agents: [...c.agents, custom] }));
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
       <div className="view-header">
@@ -57,13 +69,17 @@ export function AgentsView({
           <StatusPill tone="accent">{draft.agents.length} 个引擎</StatusPill>
         </div>
         <div className="view-header-actions">
+          <button type="button" className="btn btn-sm" onClick={addCustomAgent}>
+            <Plus size={13} /> 自定义 CLI
+          </button>
           <button
             type="button"
             className="btn btn-sm"
             disabled={checkingHealth}
             onClick={() => void onRefreshHealth(true)}
           >
-            <RefreshCw size={13} /> {checkingHealth ? '探测中...' : '重新探测环境与模型'}
+            <RefreshCw size={13} className={checkingHealth ? 'spin' : ''} />
+            {checkingHealth ? '探测中...' : '重新探测环境与模型'}
           </button>
           {dirty && <StatusPill tone="warn">有未保存修改</StatusPill>}
           <button
@@ -83,6 +99,10 @@ export function AgentsView({
         {draft.agents.map((agent, idx) => {
           const h = healthMap[agent.id];
           const isDefault = draft.defaultAgentId === agent.id;
+          const detectedModels = h?.detectedModels || [];
+          const hasSavedCustomModel =
+            Boolean(agent.model) && !detectedModels.some((m) => m.value === agent.model);
+
           const updateAgent = (patch: Partial<AgentConfig>) =>
             mutate((c) => {
               const list = [...c.agents];
@@ -93,7 +113,7 @@ export function AgentsView({
           return (
             <div key={agent.id} className="card">
               <div className="card-header">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
                   <ToggleSwitch checked={agent.enabled} onChange={(v) => updateAgent({ enabled: v })} />
                   <strong>{agent.name}</strong>
                   <StatusPill>{agent.kind}</StatusPill>
@@ -109,13 +129,29 @@ export function AgentsView({
                     <StatusPill>待探测</StatusPill>
                   )}
                 </div>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${isDefault ? 'btn-primary' : ''}`}
-                  onClick={() => mutate((c) => ({ ...c, defaultAgentId: agent.id }))}
-                >
-                  {isDefault ? '当前默认执行器' : '设为默认'}
-                </button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isDefault ? 'btn-primary' : ''}`}
+                    onClick={() => mutate((c) => ({ ...c, defaultAgentId: agent.id }))}
+                  >
+                    {isDefault ? '当前默认执行器' : '设为默认'}
+                  </button>
+                  {agent.kind === 'custom' && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={() =>
+                        mutate((c) => ({
+                          ...c,
+                          agents: c.agents.filter((a) => a.id !== agent.id),
+                        }))
+                      }
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </div>
               </div>
 
               {h?.error && (
@@ -124,7 +160,7 @@ export function AgentsView({
 
               <div className="grid-3">
                 <div className="field">
-                  <label className="field-label">CLI 路径（留空自动发现）</label>
+                  <label className="field-label">CLI 可执行路径（留空自动发现）</label>
                   <div style={{ display: 'flex', gap: 5 }}>
                     <input
                       className="input input-sm"
@@ -163,41 +199,154 @@ export function AgentsView({
                   </div>
                 )}
 
-                <div className="field">
-                  <label className="field-label">
-                    默认模型 {h?.loadingModels ? '(后台拉取中...)' : ''}
-                  </label>
-                  <select
-                    className="select select-sm"
-                    value={agent.model || ''}
-                    onChange={(e) => updateAgent({ model: e.target.value })}
-                  >
-                    <option value="">
-                      沿用本机默认{h?.defaultModelHint ? ` (${h.defaultModelHint})` : ''}
-                    </option>
-                    {(h?.detectedModels || []).map((m) => (
-                      <option key={m.value} value={m.value}>
-                        {m.label}
+                {agent.kind !== 'custom' && (
+                  <div className="field">
+                    <label className="field-label">
+                      默认模型 {h?.loadingModels ? '(后台拉取中...)' : ''}
+                    </label>
+                    <select
+                      className="select select-sm"
+                      value={agent.model || ''}
+                      onChange={(e) => updateAgent({ model: e.target.value })}
+                    >
+                      <option value="">
+                        沿用本机默认{h?.defaultModelHint ? ` (${h.defaultModelHint})` : ''}
                       </option>
-                    ))}
-                  </select>
-                </div>
+                      {hasSavedCustomModel && (
+                        <option value={agent.model}>{agent.model} (已保存)</option>
+                      )}
+                      {detectedModels.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {agent.kind !== 'custom' && (
+                  <div className="field">
+                    <label className="field-label">默认推理强度</label>
+                    <select
+                      className="select select-sm"
+                      value={agent.reasoningEffort || ''}
+                      onChange={(e) =>
+                        updateAgent({ reasoningEffort: e.target.value as AgentConfig['reasoningEffort'] })
+                      }
+                    >
+                      <option value="">默认</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="xhigh">XHigh</option>
+                    </select>
+                  </div>
+                )}
+
+                {agent.kind === 'codex' && (
+                  <div className="field">
+                    <label className="field-label">Codex 写文件沙箱</label>
+                    <select
+                      className="select select-sm"
+                      value={agent.codexSandbox || 'workspace-write'}
+                      onChange={(e) =>
+                        updateAgent({ codexSandbox: e.target.value as AgentConfig['codexSandbox'] })
+                      }
+                    >
+                      <option value="workspace-write">工作区读写 (workspace-write)</option>
+                      <option value="danger-full-access">完全访问 (danger-full-access)</option>
+                      <option value="read-only">强制只读 (read-only)</option>
+                    </select>
+                  </div>
+                )}
+
+                {agent.kind === 'antigravity' && (
+                  <div className="field">
+                    <label className="field-label">Antigravity 交互权限模式</label>
+                    <select
+                      className="select select-sm"
+                      value={agent.agyMode || 'accept-edits'}
+                      onChange={(e) =>
+                        updateAgent({ agyMode: e.target.value as AgentConfig['agyMode'] })
+                      }
+                    >
+                      <option value="accept-edits">自动接受修改 (accept-edits)</option>
+                      <option value="auto">全自动执行 (auto)</option>
+                      <option value="plan">仅规划只读 (plan)</option>
+                    </select>
+                  </div>
+                )}
+
+                {agent.kind === 'codebuddy' && (
+                  <div className="field">
+                    <label className="field-label">CodeBuddy 权限模式</label>
+                    <select
+                      className="select select-sm"
+                      value={agent.codebuddyPermissionMode || 'acceptEdits'}
+                      onChange={(e) =>
+                        updateAgent({
+                          codebuddyPermissionMode: e.target.value as AgentConfig['codebuddyPermissionMode'],
+                        })
+                      }
+                    >
+                      <option value="acceptEdits">自动接受修改 (acceptEdits)</option>
+                      <option value="bypassPermissions">跳过交互确认 (bypassPermissions)</option>
+                      <option value="plan">只读规划 (plan)</option>
+                    </select>
+                  </div>
+                )}
+
+                {agent.kind === 'claude' && (
+                  <div className="field">
+                    <label className="field-label">Claude Code 权限模式</label>
+                    <select
+                      className="select select-sm"
+                      value={agent.claudePermissionMode || 'acceptEdits'}
+                      onChange={(e) =>
+                        updateAgent({
+                          claudePermissionMode: e.target.value as AgentConfig['claudePermissionMode'],
+                        })
+                      }
+                    >
+                      <option value="acceptEdits">自动接受修改 (acceptEdits)</option>
+                      <option value="bypassPermissions">无交互直通 (bypassPermissions)</option>
+                      <option value="plan">只读规划 (plan)</option>
+                      <option value="default">默认确认 (default)</option>
+                    </select>
+                  </div>
+                )}
+
+                {agent.kind === 'custom' && (
+                  <>
+                    <div className="field">
+                      <label className="field-label">显示名称</label>
+                      <input
+                        className="input input-sm"
+                        value={agent.name}
+                        onChange={(e) => updateAgent({ name: e.target.value })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label">
+                        参数模板（支持 {'{{workDir}} {{promptFile}} {{issueId}}'}）
+                      </label>
+                      <input
+                        className="input input-sm mono"
+                        value={agent.customArgsTemplate || ''}
+                        onChange={(e) => updateAgent({ customArgsTemplate: e.target.value })}
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div className="field">
-                  <label className="field-label">默认推理强度</label>
-                  <select
-                    className="select select-sm"
-                    value={agent.reasoningEffort || ''}
-                    onChange={(e) =>
-                      updateAgent({ reasoningEffort: e.target.value as AgentConfig['reasoningEffort'] })
-                    }
-                  >
-                    <option value="">默认</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="xhigh">XHigh</option>
-                  </select>
+                  <label className="field-label">附加 CLI 参数（可选）</label>
+                  <input
+                    className="input input-sm mono"
+                    placeholder="例如：--verbose"
+                    value={agent.extraArgs || ''}
+                    onChange={(e) => updateAgent({ extraArgs: e.target.value })}
+                  />
                 </div>
               </div>
             </div>

@@ -22,7 +22,7 @@ import type {
   ServiceRuntimeStatus,
   ServiceStack,
 } from '../../shared/types';
-import { EmptyState, NoticeBanner, StatusPill } from './UiPrimitives';
+import { ConfirmDialog, EmptyState, NoticeBanner, StatusPill } from './UiPrimitives';
 
 export function ReleaseConsoleView({
   snapshot,
@@ -49,6 +49,7 @@ export function ReleaseConsoleView({
   const [skipBuild, setSkipBuild] = useState(false);
   const [skipHealthCheck, setSkipHealthCheck] = useState(false);
   const [busyAction, setBusyAction] = useState<string>('');
+  const [pendingRollbackBackup, setPendingRollbackBackup] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -191,9 +192,9 @@ export function ReleaseConsoleView({
     }
   };
 
-  const handleRollback = async (backupName: string) => {
+  const executeRollback = async (backupName: string) => {
     if (!selectedService) return;
-    if (!window.confirm(`确认将服务 ${selectedService.name} 回滚至备份 ${backupName}？`)) return;
+    setPendingRollbackBackup(null);
     setBusyAction('rollback');
     setNotice({ tone: 'info', text: `正在回滚 ${selectedService.name} → ${backupName}...` });
     try {
@@ -250,16 +251,11 @@ export function ReleaseConsoleView({
         <EmptyState
           icon={<Rocket size={36} />}
           title="尚未配置可发布服务"
-          description="前往「项目与服务」配置 Java/Maven、前端 Vue/React、Node 或自定义服务，或在「系统设置」中一键导入已有 Deploy 配置。"
+          description="前往「项目与服务」配置 Java/Maven、前端 Vue/React、Node 或自定义服务资产后即可在此一键构建发布与回滚。"
           action={
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn btn-primary" onClick={() => onNavigate('assets')}>
-                配置项目与服务
-              </button>
-              <button type="button" className="btn" onClick={() => onNavigate('settings')}>
-                导入旧 Deploy 配置
-              </button>
-            </div>
+            <button type="button" className="btn btn-primary" onClick={() => onNavigate('assets')}>
+              配置项目与服务
+            </button>
           }
         />
       ) : (
@@ -599,7 +595,7 @@ export function ReleaseConsoleView({
                             type="button"
                             className="btn btn-sm"
                             disabled={busyAction !== ''}
-                            onClick={() => void handleRollback(b.name)}
+                            onClick={() => setPendingRollbackBackup(b.name)}
                           >
                             <RotateCcw size={12} /> 回滚到此版
                           </button>
@@ -612,6 +608,17 @@ export function ReleaseConsoleView({
             )}
           </div>
         </div>
+      )}
+
+      {pendingRollbackBackup && selectedService && (
+        <ConfirmDialog
+          title={`回滚服务 ${selectedService.name}`}
+          description={`确认将远端服务「${selectedService.name}」回滚至历史备份版本「${pendingRollbackBackup}」并自动执行重启与健康校验？`}
+          confirmLabel="确认回滚"
+          danger
+          onCancel={() => setPendingRollbackBackup(null)}
+          onConfirm={() => void executeRollback(pendingRollbackBackup)}
+        />
       )}
     </div>
   );

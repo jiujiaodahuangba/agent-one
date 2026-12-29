@@ -1,14 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   FolderOpen,
   GitBranch,
   Image as ImageIcon,
   Inbox,
+  Maximize2,
+  Minimize2,
   PauseCircle,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   UserPlus,
   X,
@@ -18,6 +23,7 @@ import {
   collectPriorityOptions,
   filterIssues,
   formatIssueStatusLabel,
+  isIssueOpen,
 } from '../../shared/issueFilters';
 import type {
   AgentiSnapshot,
@@ -28,7 +34,7 @@ import type {
   IssueHandoffAction,
 } from '../../shared/types';
 import { IssueHandoffModal } from './IssueHandoffModal';
-import { EmptyState, NoticeBanner, StatusPill } from './UiPrimitives';
+import { EmptyState, ModalShell, NoticeBanner, StatusPill } from './UiPrimitives';
 
 export function InboxView({
   snapshot,
@@ -55,7 +61,11 @@ export function InboxView({
 
   const [detail, setDetail] = useState<IssueDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const [lightboxOriginalSize, setLightboxOriginalSize] = useState(false);
+  const [parkModalOpen, setParkModalOpen] = useState(false);
+  const [parkNote, setParkNote] = useState('');
+  const [parkPreset, setParkPreset] = useState<'manual' | '1h' | 'tomorrow9' | 'monday9'>('manual');
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
   const [handoffAction, setHandoffAction] = useState<IssueHandoffAction | null>(null);
 
@@ -254,7 +264,62 @@ export function InboxView({
 
   const parkedCount = Object.keys(parkedIssues).length;
   const activeTask = selectedIssue ? taskByIssueKey.get(selectedIssue.key) : undefined;
-  const isParked = selectedIssue ? Boolean(parkedIssues[selectedIssue.key]) : false;
+  const parkedInfo = selectedIssue ? parkedIssues[selectedIssue.key] : undefined;
+  const isParked = Boolean(parkedInfo);
+
+  const previewableImages = useMemo(
+    () => (detail?.attachments || []).filter((a) => Boolean(a.previewDataUrl)),
+    [detail?.attachments],
+  );
+
+  useEffect(() => {
+    if (lightboxIdx === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxIdx(null);
+      } else if (e.key === 'ArrowLeft' && previewableImages.length > 1) {
+        setLightboxIdx((prev) =>
+          prev === null ? null : (prev - 1 + previewableImages.length) % previewableImages.length,
+        );
+      } else if (e.key === 'ArrowRight' && previewableImages.length > 1) {
+        setLightboxIdx((prev) =>
+          prev === null ? null : (prev + 1) % previewableImages.length,
+        );
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxIdx, previewableImages.length]);
+
+  const computeResumeAtIso = (preset: typeof parkPreset): string | null => {
+    const now = new Date();
+    if (preset === '1h') {
+      return new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+    }
+    if (preset === 'tomorrow9') {
+      const d = new Date(now);
+      d.setDate(d.getDate() + 1);
+      d.setHours(9, 0, 0, 0);
+      return d.toISOString();
+    }
+    if (preset === 'monday9') {
+      const d = new Date(now);
+      const day = d.getDay();
+      const addDays = day === 0 ? 1 : 8 - day;
+      d.setDate(d.getDate() + addDays);
+      d.setHours(9, 0, 0, 0);
+      return d.toISOString();
+    }
+    return null;
+  };
+
+  const hasActiveFilter =
+    Boolean(query.trim()) ||
+    sourceFilter !== 'all' ||
+    issueStatus !== 'all' ||
+    priorityFilter !== 'all' ||
+    taskFilter !== 'all' ||
+    !hideClosed;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
@@ -288,16 +353,11 @@ export function InboxView({
         <EmptyState
           icon={<Inbox size={36} />}
           title="尚未配置缺陷来源"
-          description="前往「缺陷来源」添加禅道、GitHub、GitLab 或 Webhook，或在「系统设置」中一键导入已有 BugPilot / Deploy 配置。"
+          description="前往「缺陷来源」添加禅道、GitHub、GitLab、自定义 REST 或 Webhook 后即可自动同步缺陷。"
           action={
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn btn-primary" onClick={() => onNavigate('sources')}>
-                配置缺陷来源
-              </button>
-              <button type="button" className="btn" onClick={() => onNavigate('settings')}>
-                一键导入旧配置
-              </button>
-            </div>
+            <button type="button" className="btn btn-primary" onClick={() => onNavigate('sources')}>
+              配置缺陷来源
+            </button>
           }
         />
       ) : (
@@ -385,22 +445,51 @@ export function InboxView({
                   />
                   仅未解决
                 </label>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ height: 24, padding: '0 6px' }}
+                    title="重置筛选条件"
+                    onClick={() => {
+                      setQuery('');
+                      setSourceFilter('all');
+                      setIssueStatus('all');
+                      setPriorityFilter('all');
+                      setTaskFilter('all');
+                      setHideClosed(true);
+                    }}
+                  >
+                    <RotateCcw size={11} />
+                  </button>
+                )}
               </div>
             </div>
 
             <div style={{ flex: 1, overflowY: 'auto' }}>
               {visibleIssues.length === 0 ? (
                 <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
-                  当前筛选条件下暂无缺陷
+                  <div>当前筛选条件下暂无缺陷</div>
+                  {hideClosed && issues.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ marginTop: 10 }}
+                      onClick={() => setHideClosed(false)}
+                    >
+                      显示全部（含已解决 / 已关闭）
+                    </button>
+                  )}
                 </div>
               ) : (
                 visibleIssues.map((item) => {
                   const t = taskByIssueKey.get(item.key);
                   const active = selectedIssue?.key === item.key;
+                  const openState = isIssueOpen(item);
                   return (
                     <div
                       key={item.key}
-                      className={`issue-card ${active ? 'active' : ''}`}
+                      className={`issue-card ${active ? 'active' : ''} ${!openState ? 'closed-issue' : ''}`}
                       onClick={() => onSelectIssueKey(item.key)}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
@@ -493,11 +582,16 @@ export function InboxView({
                         type="button"
                         className="btn btn-sm"
                         onClick={async () => {
-                          if (isParked) await window.agenti.unparkIssue(selectedIssue.key);
-                          else await window.agenti.parkIssue({ issueKey: selectedIssue.key });
+                          if (isParked) {
+                            await window.agenti.unparkIssue(selectedIssue.key);
+                          } else {
+                            setParkNote('');
+                            setParkPreset('manual');
+                            setParkModalOpen(true);
+                          }
                         }}
                       >
-                        <PauseCircle size={13} /> {isParked ? '恢复' : '挂起'}
+                        <PauseCircle size={13} /> {isParked ? '恢复活跃' : '挂起'}
                       </button>
                       {selectedIssue.webUrl && (
                         <button
@@ -511,6 +605,16 @@ export function InboxView({
                       )}
                     </div>
                   </div>
+                  {parkedInfo && (
+                    <div className="notice-banner warn" style={{ marginTop: 10, marginBottom: 0 }}>
+                      <span>
+                        已挂起{parkedInfo.note ? `：${parkedInfo.note}` : ''}
+                        {parkedInfo.resumeAt
+                          ? `（将于 ${new Date(parkedInfo.resumeAt).toLocaleString('zh-CN', { hour12: false })} 自动恢复）`
+                          : '（手动恢复前暂停提醒与自动派发）'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Quick Dispatch Card */}
@@ -695,9 +799,17 @@ export function InboxView({
                               cursor: 'pointer',
                             }}
                             onClick={() => {
-                              if (att.previewDataUrl) setLightboxSrc(att.previewDataUrl);
-                              else if (att.localPath) void window.agenti.openPath(att.localPath);
-                              else if (att.url) void window.agenti.openExternal(att.url);
+                              if (att.previewDataUrl) {
+                                const pIdx = previewableImages.findIndex(
+                                  (p) => p.previewDataUrl === att.previewDataUrl,
+                                );
+                                setLightboxOriginalSize(false);
+                                setLightboxIdx(pIdx >= 0 ? pIdx : 0);
+                              } else if (att.localPath) {
+                                void window.agenti.openPath(att.localPath);
+                              } else if (att.url) {
+                                void window.agenti.openExternal(att.url);
+                              }
                             }}
                           >
                             {att.previewDataUrl ? (
@@ -786,26 +898,164 @@ export function InboxView({
         />
       )}
 
-      {lightboxSrc && (
+      {parkModalOpen && selectedIssue && (
+        <ModalShell
+          title={`挂起缺陷 #${selectedIssue.externalId}`}
+          subtitle="挂起期间将从活跃收件箱隐藏，并暂停状态变更提醒与自动派发"
+          maxWidth={460}
+          onClose={() => setParkModalOpen(false)}
+          footer={
+            <>
+              <button type="button" className="btn" onClick={() => setParkModalOpen(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={async () => {
+                  await window.agenti.parkIssue({
+                    issueKey: selectedIssue.key,
+                    note: parkNote.trim() || undefined,
+                    resumeAt: computeResumeAtIso(parkPreset),
+                  });
+                  setParkModalOpen(false);
+                }}
+              >
+                确认挂起
+              </button>
+            </>
+          }
+        >
+          <div className="field">
+            <label className="field-label">自动恢复时间</label>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {(
+                [
+                  ['manual', '手动恢复'],
+                  ['1h', '1 小时后'],
+                  ['tomorrow9', '明天 09:00'],
+                  ['monday9', '下周一 09:00'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`btn btn-sm ${parkPreset === key ? 'btn-primary' : ''}`}
+                  onClick={() => setParkPreset(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="field">
+            <label className="field-label">挂起原因备注（可选）</label>
+            <input
+              className="input input-sm"
+              placeholder="例如：等待前端联调 / 下个迭代处理"
+              value={parkNote}
+              onChange={(e) => setParkNote(e.target.value)}
+            />
+          </div>
+        </ModalShell>
+      )}
+
+      {lightboxIdx !== null && previewableImages[lightboxIdx] && (
         <div
           className="modal-backdrop"
-          style={{ zIndex: 1200 }}
-          onClick={() => setLightboxSrc(null)}
+          style={{ zIndex: 1200, flexDirection: 'column', gap: 10 }}
+          onClick={() => setLightboxIdx(null)}
         >
-          <button
-            type="button"
-            className="btn btn-icon"
-            style={{ position: 'fixed', top: 18, right: 22 }}
-            onClick={() => setLightboxSrc(null)}
-          >
-            <X size={18} />
-          </button>
-          <img
-            src={lightboxSrc}
-            alt="预览大图"
-            style={{ maxWidth: '92vw', maxHeight: '90vh', borderRadius: 10, boxShadow: 'var(--shadow-lg)' }}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 12px',
+              borderRadius: 99,
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-strong)',
+              boxShadow: 'var(--shadow-md)',
+            }}
             onClick={(e) => e.stopPropagation()}
-          />
+          >
+            <span style={{ fontSize: 12.5, fontWeight: 600, maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {previewableImages[lightboxIdx].title} ({lightboxIdx + 1}/{previewableImages.length})
+            </span>
+            {previewableImages.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    setLightboxIdx(
+                      (lightboxIdx - 1 + previewableImages.length) % previewableImages.length,
+                    )
+                  }
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setLightboxIdx((lightboxIdx + 1) % previewableImages.length)}
+                >
+                  <ChevronRight size={13} />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setLightboxOriginalSize((v) => !v)}
+            >
+              {lightboxOriginalSize ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+              {lightboxOriginalSize ? '适应窗口' : '1:1 原尺寸'}
+            </button>
+            {previewableImages[lightboxIdx].localPath && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void window.agenti.openPath(previewableImages[lightboxIdx].localPath!)}
+              >
+                <FolderOpen size={12} /> 系统打开
+              </button>
+            )}
+            {previewableImages[lightboxIdx].url && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void window.agenti.openExternal(previewableImages[lightboxIdx].url!)}
+              >
+                <ExternalLink size={12} /> 原链接
+              </button>
+            )}
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLightboxIdx(null)}>
+              <X size={14} />
+            </button>
+          </div>
+
+          <div
+            style={{
+              maxWidth: '94vw',
+              maxHeight: '84vh',
+              overflow: 'auto',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={previewableImages[lightboxIdx].previewDataUrl}
+              alt={previewableImages[lightboxIdx].title}
+              style={
+                lightboxOriginalSize
+                  ? { borderRadius: 8, boxShadow: 'var(--shadow-lg)' }
+                  : { maxWidth: '92vw', maxHeight: '82vh', borderRadius: 10, boxShadow: 'var(--shadow-lg)' }
+              }
+            />
+          </div>
         </div>
       )}
     </div>

@@ -29,6 +29,7 @@ import { SettingsView } from './components/SettingsView';
 import { SourcesView } from './components/SourcesView';
 import { TemplatesTeamView } from './components/TemplatesTeamView';
 import { ThreadView } from './components/ThreadView';
+import { ConfirmDialog } from './components/UiPrimitives';
 
 type NavTab =
   | 'inbox'
@@ -50,9 +51,10 @@ export function App() {
   const [threadSearch, setThreadSearch] = useState('');
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('agenti-sidebar-w') || 268);
-    return Number.isFinite(saved) && saved >= 210 && saved <= 380 ? saved : 268;
+    return Number.isFinite(saved) && saved >= 210 && saved <= 460 ? saved : 268;
   });
   const [dragging, setDragging] = useState(false);
+  const [confirmClearTasks, setConfirmClearTasks] = useState(false);
 
   const [agentHealthMap, setAgentHealthMap] = useState<Record<string, AgentHealthStatus>>({});
   const [checkingHealth, setCheckingHealth] = useState(false);
@@ -110,7 +112,7 @@ export function App() {
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!draggingRef.current) return;
-      const clamped = Math.max(210, Math.min(380, e.clientX));
+      const clamped = Math.max(210, Math.min(460, e.clientX));
       setSidebarWidth(clamped);
       localStorage.setItem('agenti-sidebar-w', String(clamped));
     };
@@ -271,13 +273,8 @@ export function App() {
                 type="button"
                 className="btn btn-ghost btn-sm"
                 style={{ height: 20, padding: '0 4px', fontSize: 11 }}
-                onClick={() => {
-                  if (window.confirm('确认清空全部历史交付线程记录？')) {
-                    void window.agenti.clearTasks();
-                    setSelectedTaskId(null);
-                    if (activeTab === 'thread') setActiveTab('inbox');
-                  }
-                }}
+                title="清空已结束的历史交付线程（保留运行中与待审批线程）"
+                onClick={() => setConfirmClearTasks(true)}
               >
                 <Trash2 size={11} /> 清空
               </button>
@@ -360,12 +357,17 @@ export function App() {
         </div>
       </aside>
 
-      {/* Draggable Splitter */}
+      {/* Draggable Splitter (double-click resets default 268px width) */}
       <div
         className={`sidebar-resizer ${dragging ? 'dragging' : ''}`}
+        title="拖拽调整侧边栏宽度（双击恢复默认）"
         onMouseDown={() => {
           draggingRef.current = true;
           setDragging(true);
+        }}
+        onDoubleClick={() => {
+          setSidebarWidth(268);
+          localStorage.setItem('agenti-sidebar-w', '268');
         }}
       />
 
@@ -429,6 +431,24 @@ export function App() {
           />
         )}
       </main>
+
+      {confirmClearTasks && (
+        <ConfirmDialog
+          title="清空已结束线程"
+          description="确认清空已结束（已完成 / 已失败 / 已停止）的历史交付线程记录？正在运行或等待人工审批的线程将被保留。"
+          confirmLabel="确认清空"
+          danger
+          onCancel={() => setConfirmClearTasks(false)}
+          onConfirm={() => {
+            setConfirmClearTasks(false);
+            void window.agenti.clearTasks();
+            if (activeTask && activeTask.status !== 'running' && activeTask.status !== 'queued' && activeTask.status !== 'waiting_approval') {
+              setSelectedTaskId(null);
+              if (activeTab === 'thread') setActiveTab('inbox');
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -187,9 +187,14 @@ function resolveTheme(mode: AppConfig['app']['theme']): ResolvedTheme {
   return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
 }
 
-function broadcastTheme(): void {
-  const resolved = resolveTheme(store?.getConfig().app.theme || 'system');
+function broadcastTheme(applyThemeSource = false): void {
+  const mode = store?.getConfig().app.theme || 'system';
+  if (applyThemeSource && (mode === 'light' || mode === 'dark' || mode === 'system')) {
+    nativeTheme.themeSource = mode;
+  }
+  const resolved = resolveTheme(mode);
   if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(resolved === 'dark' ? '#131519' : '#f4f6f9');
     mainWindow.webContents.send('agenti:themeUpdated', resolved);
   }
   toastManager.updateTheme(resolved);
@@ -206,14 +211,20 @@ function showAndFocusMainWindow(): void {
 
 function createMainWindow(): BrowserWindow {
   const iconFile = getAssetIconPath(process.platform === 'win32' ? 'ico' : 'png') || getAssetIconPath('png');
+  const mode = store?.getConfig().app.theme || 'system';
+  if (mode === 'light' || mode === 'dark' || mode === 'system') {
+    nativeTheme.themeSource = mode;
+  }
+  const isDark = resolveTheme(mode) === 'dark';
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 1020,
     minHeight: 660,
     title: 'Agenti',
+    autoHideMenuBar: process.platform !== 'darwin',
     ...(iconFile ? { icon: iconFile } : {}),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#181a1f' : '#f5f6f8',
+    backgroundColor: isDark ? '#131519' : '#f4f6f9',
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'index.js'),
       contextIsolation: true,
@@ -221,6 +232,11 @@ function createMainWindow(): BrowserWindow {
       sandbox: false,
     },
   });
+
+  if (process.platform !== 'darwin') {
+    win.setMenuBarVisibility(false);
+    win.setMenu(null);
+  }
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
@@ -328,7 +344,7 @@ function registerIpcHandlers(): void {
       }
     }
     await orchestrator?.syncRuntimeServicesWithConfig();
-    broadcastTheme();
+    broadcastTheme(true);
     updateTrayMenu();
     orchestrator?.emitState();
     return { ok: true, config: saved };

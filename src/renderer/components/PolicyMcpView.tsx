@@ -217,6 +217,51 @@ export function PolicyMcpView({
             </div>
           </div>
 
+          <div className="grid-3" style={{ marginTop: 10 }}>
+            <div className="field">
+              <label className="field-label">单任务最大自动发版失败重试次数</label>
+              <input
+                className="input input-sm"
+                type="number"
+                min={0}
+                max={10}
+                value={draft.policy.gates.maxDeployRetriesPerTask}
+                onChange={(e) =>
+                  mutateGates({
+                    maxDeployRetriesPerTask: Math.max(0, Number(e.target.value) || 0),
+                  })
+                }
+              />
+            </div>
+            <div className="field">
+              <label className="field-label">本地 MCP Server 首选端口（0 为每次随机安全端口）</label>
+              <input
+                className="input input-sm"
+                type="number"
+                min={0}
+                max={65535}
+                value={draft.mcp.preferredPort}
+                onChange={(e) => {
+                  const val = Math.max(0, Number(e.target.value) || 0);
+                  setDraft((prev) => ({ ...prev, mcp: { ...prev.mcp, preferredPort: val } }));
+                  setDirty(true);
+                }}
+              />
+            </div>
+            <div className="field" style={{ justifyContent: 'flex-end' }}>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
+                <span style={{ fontSize: 12.5 }}>启用内置本地 MCP Server</span>
+                <ToggleSwitch
+                  checked={draft.mcp.enabled}
+                  onChange={(v) => {
+                    setDraft((prev) => ({ ...prev, mcp: { ...prev.mcp, enabled: v } }));
+                    setDirty(true);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
           <div className="grid-2" style={{ marginTop: 12, gap: 10 }}>
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
               <span style={{ fontSize: 12.5 }}>改动涉及 SQL / DDL / 敏感配置时强制审批</span>

@@ -1,5 +1,5 @@
-import React from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 
 export function ToggleSwitch({
   checked,
@@ -29,13 +29,19 @@ export function ToggleSwitch({
 
 export function StatusPill({
   tone = 'neutral',
+  title,
   children,
 }: {
   tone?: 'neutral' | 'accent' | 'success' | 'warn' | 'danger' | 'purple';
+  title?: string;
   children: React.ReactNode;
 }) {
   const cls = tone === 'neutral' ? 'pill' : `pill pill-${tone}`;
-  return <span className={cls}>{children}</span>;
+  return (
+    <span className={cls} title={title}>
+      {children}
+    </span>
+  );
 }
 
 export function NoticeBanner({
@@ -96,9 +102,22 @@ export function ModalShell({
   maxWidth?: number;
   children: React.ReactNode;
 }) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
         className="modal-panel"
         style={{ maxWidth }}
         onClick={(e) => e.stopPropagation()}
@@ -107,10 +126,27 @@ export function ModalShell({
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 650, fontSize: 14.5 }}>{title}</div>
             {subtitle && (
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{subtitle}</div>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: 'var(--text-muted)',
+                  marginTop: 2,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+                title={subtitle}
+              >
+                {subtitle}
+              </div>
             )}
           </div>
-          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            aria-label="关闭弹窗"
+            onClick={onClose}
+          >
             <X size={16} />
           </button>
         </div>
@@ -118,5 +154,50 @@ export function ModalShell({
         {footer && <div className="modal-footer">{footer}</div>}
       </div>
     </div>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  description,
+  confirmLabel = '确认',
+  cancelLabel = '取消',
+  danger = false,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <ModalShell
+      title={title}
+      maxWidth={440}
+      onClose={onCancel}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onCancel}>
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
+            onClick={onConfirm}
+          >
+            {confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: 13, lineHeight: 1.6 }}>
+        {danger && <AlertTriangle size={18} style={{ color: 'var(--danger)', flexShrink: 0, marginTop: 2 }} />}
+        <div style={{ color: 'var(--text-secondary)' }}>{description}</div>
+      </div>
+    </ModalShell>
   );
 }
