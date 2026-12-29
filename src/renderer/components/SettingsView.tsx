@@ -99,8 +99,8 @@ export function SettingsView({
                 }
               >
                 <option value="system">跟随系统（自动深浅切换）</option>
-                <option value="light">浅色 Fluent Light</option>
-                <option value="dark">深色 Fluent Dark</option>
+                <option value="light">浅色软玻璃 (Soft Glass Light)</option>
+                <option value="dark">深色软玻璃 (Soft Glass Dark)</option>
               </select>
             </div>
             <div className="field">

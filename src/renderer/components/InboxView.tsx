@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
   FolderOpen,
   GitBranch,
@@ -15,9 +17,12 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  SlidersHorizontal,
+  Sparkles,
   UserPlus,
   X,
 } from 'lucide-react';
+import { formatAutonomyLabel, formatModeShortLabel } from '../../shared/formatters';
 import {
   collectIssueStatusOptions,
   collectPriorityOptions,
@@ -58,6 +63,37 @@ export function InboxView({
   const [taskFilter, setTaskFilter] = useState<'all' | 'pending' | 'running' | 'completed'>('all');
   const [hideClosed, setHideClosed] = useState(true);
   const [showParkedOnly, setShowParkedOnly] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [dispatchExpanded, setDispatchExpanded] = useState(false);
+  const [listWidth, setListWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('agenti-inbox-list-w') || 352);
+    return Number.isFinite(saved) && saved >= 260 && saved <= 520 ? saved : 352;
+  });
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const draggingSplitRef = useRef(false);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!draggingSplitRef.current || !splitContainerRef.current) return;
+      const rect = splitContainerRef.current.getBoundingClientRect();
+      const clamped = Math.max(260, Math.min(520, e.clientX - rect.left));
+      setListWidth(clamped);
+      localStorage.setItem('agenti-inbox-list-w', String(clamped));
+    };
+    const onUp = () => {
+      if (draggingSplitRef.current) {
+        draggingSplitRef.current = false;
+        setDraggingSplit(false);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
 
   const [detail, setDetail] = useState<IssueDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -321,6 +357,20 @@ export function InboxView({
     taskFilter !== 'all' ||
     !hideClosed;
 
+  const secondaryFilterCount =
+    (issueStatus !== 'all' ? 1 : 0) +
+    (priorityFilter !== 'all' ? 1 : 0) +
+    (taskFilter !== 'all' ? 1 : 0);
+
+  const selectedServiceObj = useMemo(
+    () => config.services.find((s) => s.id === serviceId) || null,
+    [config.services, serviceId],
+  );
+  const selectedAgentObj = useMemo(
+    () => config.agents.find((a) => a.id === agentId) || config.agents[0] || null,
+    [config.agents, agentId],
+  );
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
       <div className="view-header">
@@ -361,29 +411,59 @@ export function InboxView({
           }
         />
       ) : (
-        <div className="split-container">
+        <div className="split-container" ref={splitContainerRef}>
           {/* Left: Issue List */}
-          <div className="split-list-pane">
+          <div className="split-list-pane" style={{ width: listWidth }}>
             <div className="filter-bar">
-              <div style={{ position: 'relative' }}>
-                <Search
-                  size={14}
-                  style={{
-                    position: 'absolute',
-                    left: 9,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    color: 'var(--text-muted)',
-                  }}
-                />
-                <input
-                  className="input input-sm"
-                  style={{ paddingLeft: 29 }}
-                  placeholder="搜索编号、标题、指派人、模块..."
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <div style={{ position: 'relative', flex: 1 }}>
+                  <Search
+                    size={13}
+                    style={{
+                      position: 'absolute',
+                      left: 9,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      color: 'var(--text-muted)',
+                    }}
+                  />
+                  <input
+                    className="input input-sm"
+                    style={{ paddingLeft: 28 }}
+                    placeholder="搜索编号、标题、指派人..."
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${filtersOpen || secondaryFilterCount > 0 ? 'btn-primary' : ''}`}
+                  title="展开高级筛选"
+                  onClick={() => setFiltersOpen((v) => !v)}
+                >
+                  <SlidersHorizontal size={12} />
+                  {secondaryFilterCount > 0 ? `筛选 (${secondaryFilterCount})` : '筛选'}
+                </button>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '0 6px' }}
+                    title="重置筛选条件"
+                    onClick={() => {
+                      setQuery('');
+                      setSourceFilter('all');
+                      setIssueStatus('all');
+                      setPriorityFilter('all');
+                      setTaskFilter('all');
+                      setHideClosed(true);
+                    }}
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                )}
               </div>
+
               <div className="filter-row">
                 <select
                   className="select select-sm"
@@ -398,75 +478,57 @@ export function InboxView({
                     </option>
                   ))}
                 </select>
-                <select
-                  className="select select-sm"
-                  style={{ flex: 1 }}
-                  value={issueStatus}
-                  onChange={(e) => setIssueStatus(e.target.value)}
+                <button
+                  type="button"
+                  className={`btn btn-sm ${hideClosed ? 'btn-primary' : ''}`}
+                  onClick={() => setHideClosed((v) => !v)}
+                  title="切换是否隐藏已解决/已关闭缺陷"
                 >
-                  <option value="all">缺陷状态</option>
-                  {statusOptions.map((st) => (
-                    <option key={st} value={st}>
-                      {formatIssueStatusLabel(st)}
-                    </option>
-                  ))}
-                </select>
+                  {hideClosed ? '仅未解决' : '含已关闭'}
+                </button>
               </div>
-              <div className="filter-row">
-                <select
-                  className="select select-sm"
-                  style={{ flex: 1 }}
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value)}
-                >
-                  <option value="all">全部优先级</option>
-                  {priorityOptions.map((p) => (
-                    <option key={p} value={p}>
-                      P:{p}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="select select-sm"
-                  style={{ flex: 1 }}
-                  value={taskFilter}
-                  onChange={(e) => setTaskFilter(e.target.value as typeof taskFilter)}
-                >
-                  <option value="all">全部处理态</option>
-                  <option value="pending">待处理</option>
-                  <option value="running">AI 处理中</option>
-                  <option value="completed">已完成</option>
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={hideClosed}
-                    onChange={(e) => setHideClosed(e.target.checked)}
-                  />
-                  仅未解决
-                </label>
-                {hasActiveFilter && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ height: 24, padding: '0 6px' }}
-                    title="重置筛选条件"
-                    onClick={() => {
-                      setQuery('');
-                      setSourceFilter('all');
-                      setIssueStatus('all');
-                      setPriorityFilter('all');
-                      setTaskFilter('all');
-                      setHideClosed(true);
-                    }}
+
+              {filtersOpen && (
+                <div className="filter-drawer">
+                  <select
+                    className="select select-sm"
+                    value={issueStatus}
+                    onChange={(e) => setIssueStatus(e.target.value)}
                   >
-                    <RotateCcw size={11} />
-                  </button>
-                )}
-              </div>
+                    <option value="all">全部状态</option>
+                    {statusOptions.map((st) => (
+                      <option key={st} value={st}>
+                        {formatIssueStatusLabel(st)}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="select select-sm"
+                    value={priorityFilter}
+                    onChange={(e) => setPriorityFilter(e.target.value)}
+                  >
+                    <option value="all">全部优先级</option>
+                    {priorityOptions.map((p) => (
+                      <option key={p} value={p}>
+                        P:{p}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="select select-sm"
+                    value={taskFilter}
+                    onChange={(e) => setTaskFilter(e.target.value as typeof taskFilter)}
+                  >
+                    <option value="all">处理状态</option>
+                    <option value="pending">待处理</option>
+                    <option value="running">AI 处理中</option>
+                    <option value="completed">已完成</option>
+                  </select>
+                </div>
+              )}
             </div>
 
-            <div style={{ flex: 1, overflowY: 'auto' }}>
+            <div className="list-scroll">
               {visibleIssues.length === 0 ? (
                 <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
                   <div>当前筛选条件下暂无缺陷</div>
@@ -529,6 +591,20 @@ export function InboxView({
               )}
             </div>
           </div>
+
+          {/* Draggable Split Resizer */}
+          <div
+            className={`pane-resizer ${draggingSplit ? 'dragging' : ''}`}
+            title="拖拽调整列表宽度（双击恢复默认）"
+            onMouseDown={() => {
+              draggingSplitRef.current = true;
+              setDraggingSplit(true);
+            }}
+            onDoubleClick={() => {
+              setListWidth(352);
+              localStorage.setItem('agenti-inbox-list-w', '352');
+            }}
+          />
 
           {/* Right: Issue Detail & Dispatch */}
           <div className="split-detail-pane">
@@ -617,148 +693,194 @@ export function InboxView({
                   )}
                 </div>
 
-                {/* Quick Dispatch Card */}
-                <div className="card">
-                  <div className="card-header">
-                    <div>
-                      <h3 className="card-title">派发给 AI 交付闭环</h3>
-                      <p className="card-desc">选择目标服务资产、AI 执行器与闭环策略，由 Agenti MCP 网关护航执行</p>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={dispatching}
-                      onClick={() => void handleDispatch()}
-                    >
-                      <Play size={13} />
-                      {dispatching ? '启动中...' : '立即派发 AI'}
-                    </button>
-                  </div>
-
-                  <div className="grid-3">
-                    <div className="field">
-                      <label className="field-label">绑定服务资产（可选）</label>
-                      <select
-                        className="select select-sm"
-                        value={serviceId}
-                        onChange={(e) => setServiceId(e.target.value)}
+                {/* Compact Collapsible Soft Glass Dispatch Dock */}
+                <div className="dispatch-dock">
+                  <div className="dispatch-dock-bar">
+                    <div className="dispatch-dock-summary">
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          fontWeight: 650,
+                          fontSize: 12.75,
+                          color: 'var(--text-primary)',
+                          marginRight: 2,
+                        }}
                       >
-                        <option value="">按仓库路径或路由规则自动匹配</option>
-                        {config.services.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.stack})
-                          </option>
-                        ))}
-                      </select>
+                        <Sparkles size={14} style={{ color: 'var(--accent-text)' }} />
+                        AI 交付闭环
+                      </span>
+                      <StatusPill tone="accent">
+                        {selectedAgentObj ? selectedAgentObj.name : '默认执行器'}
+                      </StatusPill>
+                      <StatusPill tone={autonomyLevel === 'full-auto' ? 'success' : 'purple'}>
+                        {formatAutonomyLabel(autonomyLevel)}
+                      </StatusPill>
+                      <StatusPill>{formatModeShortLabel(mode)}</StatusPill>
+                      <StatusPill>
+                        {selectedServiceObj
+                          ? selectedServiceObj.displayName || selectedServiceObj.name
+                          : repoPath
+                            ? repoPath.split(/[\\/]/).filter(Boolean).pop() || '自动路由'
+                            : '自动路由'}
+                      </StatusPill>
+                      {mode === 'worktree-fix' && baseBranch && (
+                        <StatusPill>
+                          <GitBranch size={10} /> {baseBranch}
+                        </StatusPill>
+                      )}
                     </div>
-                    <div className="field">
-                      <label className="field-label">AI 执行器</label>
-                      <select
-                        className="select select-sm"
-                        value={agentId}
-                        onChange={(e) => setAgentId(e.target.value)}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setDispatchExpanded((v) => !v)}
                       >
-                        {config.agents.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name} ({a.kind})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label className="field-label">闭环策略级别</label>
-                      <select
-                        className="select select-sm"
-                        value={autonomyLevel}
-                        onChange={(e) => setAutonomyLevel(e.target.value as AutonomyLevel)}
+                        {dispatchExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                        {dispatchExpanded ? '收起参数' : '调整参数'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ height: 31, padding: '0 14px' }}
+                        disabled={dispatching}
+                        onClick={() => void handleDispatch()}
                       >
-                        <option value="analyze-only">只读研判 (analyze-only)</option>
-                        <option value="approve-before-push">修完待审 (approve-before-push)</option>
-                        <option value="approve-before-release">发版前确认 (approve-before-release)</option>
-                        <option value="full-auto">全自动闭环 (full-auto)</option>
-                      </select>
+                        <Play size={13} />
+                        {dispatching ? '启动中...' : '立即派发 AI'}
+                      </button>
                     </div>
                   </div>
 
-                  <div className="grid-3" style={{ marginTop: 10 }}>
-                    <div className="field">
-                      <label className="field-label">代码仓库目录</label>
-                      <div style={{ display: 'flex', gap: 5 }}>
-                        <input
-                          className="input input-sm"
-                          placeholder="选择本地代码仓目录..."
-                          value={repoPath}
-                          onChange={(e) => setRepoPath(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={async () => {
-                            const dir = await window.agenti.selectFolder();
-                            if (dir) setRepoPath(dir);
-                          }}
-                        >
-                          <FolderOpen size={13} />
-                        </button>
+                  {dispatchExpanded && (
+                    <div className="dispatch-dock-form">
+                      <div className="grid-3">
+                        <div className="field">
+                          <label className="field-label">绑定服务资产（可选）</label>
+                          <select
+                            className="select select-sm"
+                            value={serviceId}
+                            onChange={(e) => setServiceId(e.target.value)}
+                          >
+                            <option value="">按仓库路径或路由规则自动匹配</option>
+                            {config.services.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} ({s.stack})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">AI 执行器</label>
+                          <select
+                            className="select select-sm"
+                            value={agentId}
+                            onChange={(e) => setAgentId(e.target.value)}
+                          >
+                            {config.agents.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name} ({a.kind})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">闭环策略级别</label>
+                          <select
+                            className="select select-sm"
+                            value={autonomyLevel}
+                            onChange={(e) => setAutonomyLevel(e.target.value as AutonomyLevel)}
+                          >
+                            <option value="analyze-only">只读研判 (analyze-only)</option>
+                            <option value="approve-before-push">修完待审 (approve-before-push)</option>
+                            <option value="approve-before-release">发版前确认 (approve-before-release)</option>
+                            <option value="full-auto">全自动闭环 (full-auto)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid-3" style={{ marginTop: 10 }}>
+                        <div className="field">
+                          <label className="field-label">代码仓库目录</label>
+                          <div style={{ display: 'flex', gap: 5 }}>
+                            <input
+                              className="input input-sm"
+                              placeholder="选择本地代码仓目录..."
+                              value={repoPath}
+                              onChange={(e) => setRepoPath(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={async () => {
+                                const dir = await window.agenti.selectFolder();
+                                if (dir) setRepoPath(dir);
+                              }}
+                            >
+                              <FolderOpen size={13} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">工作模式</label>
+                          <select
+                            className="select select-sm"
+                            value={mode}
+                            onChange={(e) => setMode(e.target.value as DispatchMode)}
+                          >
+                            <option value="worktree-fix">独立 Worktree 分支修复</option>
+                            <option value="current-branch-fix">当前分支直接修复</option>
+                            <option value="analyze-only">仅分析定位</option>
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">
+                            <GitBranch size={11} style={{ marginRight: 3 }} /> Worktree 基线分支
+                          </label>
+                          <input
+                            className="input input-sm"
+                            list="inbox-git-branches"
+                            value={baseBranch}
+                            onChange={(e) => setBaseBranch(e.target.value)}
+                            placeholder="HEAD"
+                          />
+                          <datalist id="inbox-git-branches">
+                            <option value="HEAD" />
+                            {branches.map((b) => (
+                              <option key={b.name} value={b.name} />
+                            ))}
+                          </datalist>
+                        </div>
+                      </div>
+
+                      <div className="grid-2" style={{ marginTop: 10 }}>
+                        <div className="field">
+                          <label className="field-label">派发提示词模板</label>
+                          <select
+                            className="select select-sm"
+                            value={templateId}
+                            onChange={(e) => setTemplateId(e.target.value)}
+                          >
+                            {config.dispatch.promptTemplates.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label className="field-label">补充指示（可选）</label>
+                          <input
+                            className="input input-sm"
+                            placeholder="例如：优先排查导出接口并核对前端表格列"
+                            value={extraPrompt}
+                            onChange={(e) => setExtraPrompt(e.target.value)}
+                          />
+                        </div>
                       </div>
                     </div>
-                    <div className="field">
-                      <label className="field-label">工作模式</label>
-                      <select
-                        className="select select-sm"
-                        value={mode}
-                        onChange={(e) => setMode(e.target.value as DispatchMode)}
-                      >
-                        <option value="worktree-fix">独立 Worktree 分支修复</option>
-                        <option value="current-branch-fix">当前分支直接修复</option>
-                        <option value="analyze-only">仅分析定位</option>
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label className="field-label">
-                        <GitBranch size={11} style={{ marginRight: 3 }} /> Worktree 基线分支
-                      </label>
-                      <input
-                        className="input input-sm"
-                        list="inbox-git-branches"
-                        value={baseBranch}
-                        onChange={(e) => setBaseBranch(e.target.value)}
-                        placeholder="HEAD"
-                      />
-                      <datalist id="inbox-git-branches">
-                        <option value="HEAD" />
-                        {branches.map((b) => (
-                          <option key={b.name} value={b.name} />
-                        ))}
-                      </datalist>
-                    </div>
-                  </div>
-
-                  <div className="grid-2" style={{ marginTop: 10 }}>
-                    <div className="field">
-                      <label className="field-label">派发提示词模板</label>
-                      <select
-                        className="select select-sm"
-                        value={templateId}
-                        onChange={(e) => setTemplateId(e.target.value)}
-                      >
-                        {config.dispatch.promptTemplates.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label className="field-label">补充指示（可选）</label>
-                      <input
-                        className="input input-sm"
-                        placeholder="例如：优先排查导出接口并核对前端表格列"
-                        value={extraPrompt}
-                        onChange={(e) => setExtraPrompt(e.target.value)}
-                      />
-                    </div>
-                  </div>
+                  )}
                 </div>
 
                 {/* Issue Description & Authenticated Screenshots */}

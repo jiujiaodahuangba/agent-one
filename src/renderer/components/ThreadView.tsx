@@ -125,6 +125,8 @@ export function ThreadView({
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
   const [handoffAction, setHandoffAction] = useState<IssueHandoffAction | null>(null);
   const [showRawLog, setShowRawLog] = useState(false);
+  const [impactCollapsed, setImpactCollapsed] = useState(false);
+  const [diffCollapsed, setDiffCollapsed] = useState(false);
   const [expandedInitialPrompt, setExpandedInitialPrompt] = useState(false);
   const [copiedMsgIdx, setCopiedMsgIdx] = useState<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -363,19 +365,7 @@ export function ThreadView({
       </div>
 
       {/* Meta strip */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '7px 20px',
-          background: 'var(--bg-surface-2)',
-          borderBottom: '1px solid var(--border-subtle)',
-          fontSize: 12,
-          color: 'var(--text-secondary)',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="thread-meta-bar">
         <StatusPill tone="accent">{task.agentName}</StatusPill>
         {task.model && (
           <StatusPill>
@@ -518,8 +508,18 @@ export function ThreadView({
         {/* 2. Impact & Release Plan Card */}
         {task.impact && (
           <div className="delivery-card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: impactCollapsed ? 0 : 8,
+                cursor: 'pointer',
+              }}
+              onClick={() => setImpactCollapsed((v) => !v)}
+            >
               <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 650 }}>
+                {impactCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                 <GitFork size={15} style={{ color: 'var(--accent-text)' }} />
                 影响范围与拓扑发布计划
               </div>
@@ -527,25 +527,29 @@ export function ThreadView({
                 {task.impact.impactedServices.length} 个服务
               </StatusPill>
             </div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
-              {task.impact.summary}
-            </div>
-            {task.impact.riskSignals.length > 0 && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
-                {task.impact.riskSignals.map((sig) => (
-                  <StatusPill key={sig} tone="warn">
-                    {sig}
-                  </StatusPill>
-                ))}
-              </div>
+            {!impactCollapsed && (
+              <>
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                  {task.impact.summary}
+                </div>
+                {task.impact.riskSignals.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                    {task.impact.riskSignals.map((sig) => (
+                      <StatusPill key={sig} tone="warn">
+                        {sig}
+                      </StatusPill>
+                    ))}
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {task.impact.releasePlan.map((step) => (
+                    <StatusPill key={step.serviceId} tone="accent">
+                      {step.order}. {step.serviceName} ({step.action})
+                    </StatusPill>
+                  ))}
+                </div>
+              </>
             )}
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {task.impact.releasePlan.map((step) => (
-                <StatusPill key={step.serviceId} tone="accent">
-                  {step.order}. {step.serviceName} ({step.action})
-                </StatusPill>
-              ))}
-            </div>
           </div>
         )}
 
@@ -716,8 +720,19 @@ export function ThreadView({
         {/* Git Diff Card */}
         {diffSummary?.isGitRepo && diffSummary.files.length > 0 && (
           <div className="delivery-card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 650 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: diffCollapsed ? 0 : 8,
+              }}
+            >
+              <div
+                style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 650, cursor: 'pointer' }}
+                onClick={() => setDiffCollapsed((v) => !v)}
+              >
+                {diffCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                 <FileDiff size={15} style={{ color: 'var(--accent-text)' }} />
                 {diffSummary.scopeLabel || '代码改动'} ({diffSummary.files.length} 个文件)
                 <span style={{ color: 'var(--success)', fontSize: 12 }}>+{diffSummary.totalAdditions}</span>
@@ -732,50 +747,52 @@ export function ThreadView({
                 <RefreshCw size={12} /> 刷新 Diff
               </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {diffSummary.files.map((f) => {
-                const isOpen = expandedFile === f.path;
-                return (
-                  <div
-                    key={f.path}
-                    style={{ border: '1px solid var(--border-subtle)', borderRadius: 7, overflow: 'hidden' }}
-                  >
+            {!diffCollapsed && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {diffSummary.files.map((f) => {
+                  const isOpen = expandedFile === f.path;
+                  return (
                     <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '6px 10px',
-                        cursor: 'pointer',
-                        background: 'var(--bg-surface-2)',
-                        fontSize: 12.5,
-                      }}
-                      onClick={() => void handleToggleFileDiff(f.path)}
+                      key={f.path}
+                      style={{ border: '1px solid var(--border-subtle)', borderRadius: 9, overflow: 'hidden' }}
                     >
-                      <span className="mono" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        {f.path}
-                      </span>
-                      <span className="mono" style={{ fontSize: 11.5 }}>
-                        <span style={{ color: 'var(--success)', marginRight: 6 }}>+{f.additions}</span>
-                        <span style={{ color: 'var(--danger)' }}>-{f.deletions}</span>
-                      </span>
-                    </div>
-                    {isOpen && (
-                      <div style={{ maxHeight: 300, overflow: 'auto', background: 'var(--bg-code)', padding: 8 }}>
-                        <div className="mono" style={{ fontSize: 12, lineHeight: 1.5 }}>
-                          {parseUnifiedDiffLines(fileDiffText).map((dl, idx) => (
-                            <div key={idx} className={`diff-line-${dl.kind}`} style={{ whiteSpace: 'pre' }}>
-                              {dl.text || ' '}
-                            </div>
-                          ))}
-                        </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '6px 10px',
+                          cursor: 'pointer',
+                          background: 'var(--bg-surface-2)',
+                          fontSize: 12.5,
+                        }}
+                        onClick={() => void handleToggleFileDiff(f.path)}
+                      >
+                        <span className="mono" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          {f.path}
+                        </span>
+                        <span className="mono" style={{ fontSize: 11.5 }}>
+                          <span style={{ color: 'var(--success)', marginRight: 6 }}>+{f.additions}</span>
+                          <span style={{ color: 'var(--danger)' }}>-{f.deletions}</span>
+                        </span>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                      {isOpen && (
+                        <div style={{ maxHeight: 300, overflow: 'auto', background: 'var(--bg-code)', padding: 8 }}>
+                          <div className="mono" style={{ fontSize: 12, lineHeight: 1.5 }}>
+                            {parseUnifiedDiffLines(fileDiffText).map((dl, idx) => (
+                              <div key={idx} className={`diff-line-${dl.kind}`} style={{ whiteSpace: 'pre' }}>
+                                {dl.text || ' '}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -815,7 +832,7 @@ export function ThreadView({
         <div className="composer-box">
           <textarea
             className="textarea"
-            style={{ border: 'none', background: 'transparent', minHeight: 54, padding: 2 }}
+            style={{ border: 'none', background: 'transparent', boxShadow: 'none', minHeight: 54, padding: 2 }}
             placeholder={`向 ${task.agentName} 追加指令（Enter 发送，Shift+Enter 换行）...`}
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}

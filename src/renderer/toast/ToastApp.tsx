@@ -48,9 +48,14 @@ export function ToastApp() {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '10px 14px',
+            padding: '11px 14px',
             borderBottom: '1px solid var(--border-subtle)',
-            background: 'var(--bg-surface)',
+            background:
+              payload.kind === 'approval'
+                ? 'var(--warn-soft)'
+                : payload.kind === 'task' && payload.taskEvent?.status === 'failed'
+                  ? 'var(--danger-soft)'
+                  : 'var(--glass-sidebar)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>

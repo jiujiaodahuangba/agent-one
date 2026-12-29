@@ -224,7 +224,7 @@ function createMainWindow(): BrowserWindow {
     title: 'Agenti',
     autoHideMenuBar: process.platform !== 'darwin',
     ...(iconFile ? { icon: iconFile } : {}),
-    backgroundColor: isDark ? '#09090b' : '#ffffff',
+    backgroundColor: isDark ? '#090d16' : '#edf2fa',
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'index.js'),
       contextIsolation: true,

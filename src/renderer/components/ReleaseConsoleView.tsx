@@ -49,9 +49,39 @@ export function ReleaseConsoleView({
   const [skipBuild, setSkipBuild] = useState(false);
   const [skipHealthCheck, setSkipHealthCheck] = useState(false);
   const [busyAction, setBusyAction] = useState<string>('');
+  const [activePanel, setActivePanel] = useState<'live' | 'inspect' | 'remote' | 'backups'>('live');
+  const [listWidth, setListWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('agenti-release-list-w') || 328);
+    return Number.isFinite(saved) && saved >= 260 && saved <= 480 ? saved : 328;
+  });
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const draggingSplitRef = useRef(false);
   const [pendingRollbackBackup, setPendingRollbackBackup] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!draggingSplitRef.current || !splitContainerRef.current) return;
+      const rect = splitContainerRef.current.getBoundingClientRect();
+      const clamped = Math.max(260, Math.min(480, e.clientX - rect.left));
+      setListWidth(clamped);
+      localStorage.setItem('agenti-release-list-w', String(clamped));
+    };
+    const onUp = () => {
+      if (draggingSplitRef.current) {
+        draggingSplitRef.current = false;
+        setDraggingSplit(false);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, []);
 
   const filteredServices = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -108,6 +138,7 @@ export function ReleaseConsoleView({
 
   const handleInspect = async () => {
     if (!selectedService) return;
+    setActivePanel('inspect');
     setBusyAction('inspect');
     setNotice(null);
     try {
@@ -121,6 +152,7 @@ export function ReleaseConsoleView({
 
   const handleDryRun = async () => {
     if (!selectedService) return;
+    setActivePanel('inspect');
     setBusyAction('dryrun');
     setNotice(null);
     try {
@@ -134,6 +166,7 @@ export function ReleaseConsoleView({
 
   const handleDeploy = async () => {
     if (!selectedService) return;
+    setActivePanel('live');
     setBusyAction('deploy');
     setLiveLogs([]);
     setNotice({ tone: 'info', text: `正在构建并发布 ${selectedService.name}...` });
@@ -170,6 +203,7 @@ export function ReleaseConsoleView({
 
   const handleFetchLogs = async () => {
     if (!selectedService) return;
+    setActivePanel('remote');
     setBusyAction('logs');
     try {
       const res = await window.agenti.fetchServiceLogs({ serviceId: selectedService.id, lines: 150 });
@@ -182,6 +216,7 @@ export function ReleaseConsoleView({
 
   const handleListBackups = async () => {
     if (!selectedService) return;
+    setActivePanel('backups');
     setBusyAction('backups');
     try {
       const res = await window.agenti.listServiceBackups(selectedService.id);
@@ -259,13 +294,13 @@ export function ReleaseConsoleView({
           }
         />
       ) : (
-        <div className="split-container">
+        <div className="split-container" ref={splitContainerRef}>
           {/* Left: Services List */}
-          <div className="split-list-pane" style={{ width: 340 }}>
+          <div className="split-list-pane" style={{ width: listWidth }}>
             <div className="filter-bar">
               <div style={{ position: 'relative' }}>
                 <Search
-                  size={14}
+                  size={13}
                   style={{
                     position: 'absolute',
                     left: 9,
@@ -276,18 +311,19 @@ export function ReleaseConsoleView({
                 />
                 <input
                   className="input input-sm"
-                  style={{ paddingLeft: 29 }}
+                  style={{ paddingLeft: 28 }}
                   placeholder="搜索服务名或仓库路径..."
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
               </div>
-              <div className="filter-row">
+              <div className="tabs" style={{ width: '100%', justifyContent: 'space-between' }}>
                 {(['all', 'maven', 'frontend', 'node', 'custom'] as const).map((st) => (
                   <button
                     key={st}
                     type="button"
-                    className={`btn btn-sm ${stackFilter === st ? 'btn-primary' : ''}`}
+                    className={`tab-btn ${stackFilter === st ? 'active' : ''}`}
+                    style={{ flex: 1, justifyContent: 'center', padding: '4px 6px' }}
                     onClick={() => setStackFilter(st)}
                   >
                     {st === 'all' ? '全部' : st === 'maven' ? 'Java' : st === 'frontend' ? '前端' : st === 'node' ? 'Node' : '自定义'}
@@ -296,7 +332,7 @@ export function ReleaseConsoleView({
               </div>
             </div>
 
-            <div style={{ flex: 1, overflowY: 'auto' }}>
+            <div className="list-scroll">
               {filteredServices.map((svc) => {
                 const active = selectedService?.id === svc.id;
                 const runtime = statusMap[svc.id];
@@ -340,6 +376,20 @@ export function ReleaseConsoleView({
               })}
             </div>
           </div>
+
+          {/* Draggable Split Resizer */}
+          <div
+            className={`pane-resizer ${draggingSplit ? 'dragging' : ''}`}
+            title="拖拽调整列表宽度（双击恢复默认）"
+            onMouseDown={() => {
+              draggingSplitRef.current = true;
+              setDraggingSplit(true);
+            }}
+            onDoubleClick={() => {
+              setListWidth(328);
+              localStorage.setItem('agenti-release-list-w', '328');
+            }}
+          />
 
           {/* Right: Release Operations */}
           <div className="split-detail-pane">
@@ -400,62 +450,100 @@ export function ReleaseConsoleView({
 
             {selectedService && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                {/* Service Hero Cockpit Card */}
                 <div className="card">
-                  <div className="card-header">
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <h2 style={{ margin: 0, fontSize: 16 }}>{selectedService.displayName || selectedService.name}</h2>
+                  <div className="card-header" style={{ marginBottom: 10 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <h2 style={{ margin: 0, fontSize: 16 }}>
+                          {selectedService.displayName || selectedService.name}
+                        </h2>
                         <StatusPill tone="accent">{formatStackLabel(selectedService.stack)}</StatusPill>
                         <StatusPill>{selectedService.deploy?.kind || '仅本地构建'}</StatusPill>
+                        {statusMap[selectedService.id] && (
+                          <StatusPill
+                            tone={
+                              statusMap[selectedService.id].status === 'running'
+                                ? 'success'
+                                : statusMap[selectedService.id].status === 'degraded'
+                                  ? 'warn'
+                                  : 'neutral'
+                            }
+                          >
+                            {statusMap[selectedService.id].status}
+                          </StatusPill>
+                        )}
                       </div>
                       <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
                         {selectedService.build.repoPath || '（未绑定本地仓库路径）'}
                         {selectedService.build.subModule ? ` / ${selectedService.build.subModule}` : ''}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={busyAction !== ''}
-                      onClick={() => void handleDeploy()}
-                    >
-                      <Play size={13} />
-                      {busyAction === 'deploy' ? '发布中...' : selectedService.libraryOnly ? '本地构建安装' : '一键构建并发布'}
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                      {selectedService.deploy && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busyAction !== ''}
+                          onClick={() => void handleCheckStatus()}
+                        >
+                          <Activity size={13} /> 检查状态
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={busyAction !== ''}
+                        onClick={() => void handleDeploy()}
+                      >
+                        <Play size={13} />
+                        {busyAction === 'deploy'
+                          ? '发布中...'
+                          : selectedService.libraryOnly
+                            ? '本地构建安装'
+                            : '一键构建并发布'}
+                      </button>
+                    </div>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleInspect()}>
-                      <RefreshCw size={13} /> 本地仓库体检
-                    </button>
-                    <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleDryRun()}>
-                      <FileText size={13} /> 预演发布计划
-                    </button>
-                    {selectedService.deploy && (
-                      <>
-                        <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleCheckStatus()}>
-                          <Activity size={13} /> 远端状态
-                        </button>
-                        <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleFetchLogs()}>
-                          <Terminal size={13} /> 远端日志
-                        </button>
-                        <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleListBackups()}>
-                          <History size={13} /> 备份与回滚
-                        </button>
-                      </>
-                    )}
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, marginLeft: 'auto' }}>
-                      <input type="checkbox" checked={skipBuild} onChange={(e) => setSkipBuild(e.target.checked)} />
-                      跳过构建
-                    </label>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
-                      <input
-                        type="checkbox"
-                        checked={skipHealthCheck}
-                        onChange={(e) => setSkipHealthCheck(e.target.checked)}
-                      />
-                      跳过健康校验
-                    </label>
+                  {/* Cockpit KPI Summary Strip */}
+                  <div className="cockpit-kpi-strip">
+                    <div className="cockpit-kpi">
+                      <div className="cockpit-kpi-label">运行态遥测</div>
+                      <div className="cockpit-kpi-value" title={statusMap[selectedService.id]?.summary}>
+                        {statusMap[selectedService.id]?.summary || '点击「检查状态」探测'}
+                      </div>
+                    </div>
+                    <div className="cockpit-kpi">
+                      <div className="cockpit-kpi-label">本地分支与体检</div>
+                      <div className="cockpit-kpi-value">
+                        {inspectRes
+                          ? `${inspectRes.currentBranch || '-'} · ${inspectRes.isDirty ? `${inspectRes.dirtyFiles.length} 改动` : '干净'}`
+                          : '待体检'}
+                      </div>
+                    </div>
+                    <div className="cockpit-kpi">
+                      <div className="cockpit-kpi-label">最近发版记录</div>
+                      <div className="cockpit-kpi-value">
+                        {latestDeployment
+                          ? `${latestDeployment.status} · ${latestDeployment.action}`
+                          : '暂无发版记录'}
+                      </div>
+                    </div>
+                    <div className="cockpit-kpi" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 4 }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={skipBuild} onChange={(e) => setSkipBuild(e.target.checked)} />
+                        跳过本地构建
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={skipHealthCheck}
+                          onChange={(e) => setSkipHealthCheck(e.target.checked)}
+                        />
+                        跳过启动健康校验
+                      </label>
+                    </div>
                   </div>
 
                   {latestDeployment && latestDeployment.steps.length > 0 && (
@@ -477,133 +565,247 @@ export function ReleaseConsoleView({
                   )}
                 </div>
 
-                {inspectRes && (
-                  <div className="card">
-                    <h3 className="card-title" style={{ marginBottom: 8 }}>本地体检结果</h3>
-                    <div className="grid-2" style={{ fontSize: 12.5 }}>
-                      <div>分支：<strong>{inspectRes.currentBranch || '-'}</strong></div>
-                      <div>工作区：{inspectRes.isDirty ? `脏 (${inspectRes.dirtyFiles.length} 个改动)` : '干净'}</div>
-                      <div>最新提交：<span className="mono">{inspectRes.lastCommit || '-'}</span></div>
-                      <div>
-                        产物：{inspectRes.latestArtifact ? inspectRes.latestArtifact.name : '暂无本地产物'}
-                      </div>
-                    </div>
-                    {inspectRes.warnings.length > 0 && (
-                      <div style={{ marginTop: 8 }}>
-                        {inspectRes.warnings.map((w, i) => (
-                          <NoticeBanner key={i} tone="warn" text={w} />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {planRes && (
-                  <div className="card">
-                    <div className="card-header">
-                      <h3 className="card-title">发布预演计划（{planRes.serverLabel}）</h3>
-                      <StatusPill tone={planRes.ready ? 'success' : 'danger'}>
-                        {planRes.ready ? '就绪' : '缺少必要配置'}
-                      </StatusPill>
-                    </div>
-                    <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.7 }}>
-                      {planRes.steps.map((s, idx) => (
-                        <li key={idx}>{s}</li>
-                      ))}
-                    </ol>
-                    {planRes.warnings.map((w, i) => (
-                      <NoticeBanner key={i} tone="warn" text={w} />
-                    ))}
-                  </div>
-                )}
-
-                {liveLogs.length > 0 && (
-                  <div className="card">
-                    <div className="card-header">
-                      <h3 className="card-title">实时构建与发布日志</h3>
-                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLiveLogs([])}>
-                        清空
+                {/* Tabbed Soft Glass Inspector Panel */}
+                <div className="card">
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                      marginBottom: 14,
+                    }}
+                  >
+                    <div className="tabs">
+                      <button
+                        type="button"
+                        className={`tab-btn ${activePanel === 'live' ? 'active' : ''}`}
+                        onClick={() => setActivePanel('live')}
+                      >
+                        <Terminal size={12} /> 实时日志 {liveLogs.length > 0 ? `(${liveLogs.length})` : ''}
                       </button>
-                    </div>
-                    <div className="log-terminal mono">
-                      {liveLogs.map((l) => (
-                        <div
-                          key={l.id}
-                          style={{
-                            color:
-                              l.level === 'error'
-                                ? 'var(--danger)'
-                                : l.level === 'warn'
-                                  ? 'var(--warn)'
-                                  : l.level === 'success'
-                                    ? 'var(--success)'
-                                    : l.level === 'cmd'
-                                      ? 'var(--accent-text)'
-                                      : undefined,
-                          }}
-                        >
-                          [{l.timestamp}] {l.text}
-                        </div>
-                      ))}
-                      <div ref={logEndRef} />
-                    </div>
-                  </div>
-                )}
-
-                {remoteLogs && (
-                  <div className="card">
-                    <div className="card-header">
-                      <h3 className="card-title">远端服务日志</h3>
-                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setRemoteLogs('')}>
-                        收起
+                      <button
+                        type="button"
+                        className={`tab-btn ${activePanel === 'inspect' ? 'active' : ''}`}
+                        onClick={() => setActivePanel('inspect')}
+                      >
+                        <FileText size={12} /> 体检与预演
                       </button>
-                    </div>
-                    <pre className="log-terminal mono" style={{ margin: 0 }}>
-                      {remoteLogs}
-                    </pre>
-                  </div>
-                )}
-
-                {backups.length > 0 && (
-                  <div className="card">
-                    <h3 className="card-title" style={{ marginBottom: 10 }}>
-                      历史备份 ({backups.length})
-                    </h3>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {backups.map((b) => (
-                        <div
-                          key={b.fullPath}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            padding: '8px 10px',
-                            borderRadius: 7,
-                            background: 'var(--bg-surface-2)',
-                            gap: 10,
-                          }}
-                        >
-                          <div style={{ minWidth: 0 }}>
-                            <div className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
-                              {b.name}
-                            </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                              {b.modifiedAt} {b.sizeBytes > 0 ? `· ${(b.sizeBytes / 1024 / 1024).toFixed(2)} MB` : ''}
-                            </div>
-                          </div>
+                      {selectedService.deploy && (
+                        <>
                           <button
                             type="button"
-                            className="btn btn-sm"
-                            disabled={busyAction !== ''}
-                            onClick={() => setPendingRollbackBackup(b.name)}
+                            className={`tab-btn ${activePanel === 'remote' ? 'active' : ''}`}
+                            onClick={() => setActivePanel('remote')}
                           >
-                            <RotateCcw size={12} /> 回滚到此版
+                            <Activity size={12} /> 远端日志
                           </button>
-                        </div>
-                      ))}
+                          <button
+                            type="button"
+                            className={`tab-btn ${activePanel === 'backups' ? 'active' : ''}`}
+                            onClick={() => setActivePanel('backups')}
+                          >
+                            <History size={12} /> 备份与回滚 {backups.length > 0 ? `(${backups.length})` : ''}
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {activePanel === 'live' && liveLogs.length > 0 && (
+                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setLiveLogs([])}>
+                          清空日志
+                        </button>
+                      )}
+                      {activePanel === 'inspect' && (
+                        <>
+                          <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleInspect()}>
+                            <RefreshCw size={12} /> 本地体检
+                          </button>
+                          <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleDryRun()}>
+                            <FileText size={12} /> 预演计划
+                          </button>
+                        </>
+                      )}
+                      {activePanel === 'remote' && selectedService.deploy && (
+                        <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleFetchLogs()}>
+                          <RefreshCw size={12} /> 拉取远端日志
+                        </button>
+                      )}
+                      {activePanel === 'backups' && selectedService.deploy && (
+                        <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleListBackups()}>
+                          <RefreshCw size={12} /> 刷新备份列表
+                        </button>
+                      )}
                     </div>
                   </div>
-                )}
+
+                  {activePanel === 'live' && (
+                    liveLogs.length > 0 ? (
+                      <div className="log-terminal mono">
+                        {liveLogs.map((l) => (
+                          <div
+                            key={l.id}
+                            style={{
+                              color:
+                                l.level === 'error'
+                                  ? 'var(--danger)'
+                                  : l.level === 'warn'
+                                    ? 'var(--warn)'
+                                    : l.level === 'success'
+                                      ? 'var(--success)'
+                                      : l.level === 'cmd'
+                                        ? 'var(--accent-text)'
+                                        : undefined,
+                            }}
+                          >
+                            [{l.timestamp}] {l.text}
+                          </div>
+                        ))}
+                        <div ref={logEndRef} />
+                      </div>
+                    ) : (
+                      <div style={{ padding: '26px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+                        暂无实时构建日志。点击右上角「一键构建并发布」后将在此实时流式输出 6 步构建与发版过程。
+                      </div>
+                    )
+                  )}
+
+                  {activePanel === 'inspect' && (
+                    <div className="grid-2">
+                      <div
+                        style={{
+                          padding: 13,
+                          borderRadius: 'var(--radius-md)',
+                          background: 'var(--bg-surface-2)',
+                          border: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                          <strong style={{ fontSize: 13 }}>本地仓库体检</strong>
+                          {!inspectRes && (
+                            <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleInspect()}>
+                              运行体检
+                            </button>
+                          )}
+                        </div>
+                        {inspectRes ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5 }}>
+                            <div>分支：<strong>{inspectRes.currentBranch || '-'}</strong></div>
+                            <div>工作区：{inspectRes.isDirty ? `脏 (${inspectRes.dirtyFiles.length} 个改动)` : '干净'}</div>
+                            <div>最新提交：<span className="mono">{inspectRes.lastCommit || '-'}</span></div>
+                            <div>产物：{inspectRes.latestArtifact ? inspectRes.latestArtifact.name : '暂无本地产物'}</div>
+                            {inspectRes.warnings.map((w, i) => (
+                              <NoticeBanner key={i} tone="warn" text={w} />
+                            ))}
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            检查本地 Git 分支、工作区改动及现有构建产物。
+                          </div>
+                        )}
+                      </div>
+
+                      <div
+                        style={{
+                          padding: 13,
+                          borderRadius: 'var(--radius-md)',
+                          background: 'var(--bg-surface-2)',
+                          border: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                          <strong style={{ fontSize: 13 }}>
+                            发布预演计划 {planRes ? `(${planRes.serverLabel})` : ''}
+                          </strong>
+                          {planRes ? (
+                            <StatusPill tone={planRes.ready ? 'success' : 'danger'}>
+                              {planRes.ready ? '就绪' : '缺配置'}
+                            </StatusPill>
+                          ) : (
+                            <button type="button" className="btn btn-sm" disabled={busyAction !== ''} onClick={() => void handleDryRun()}>
+                              生成预演
+                            </button>
+                          )}
+                        </div>
+                        {planRes ? (
+                          <>
+                            <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.25, lineHeight: 1.65 }}>
+                              {planRes.steps.map((s, idx) => (
+                                <li key={idx}>{s}</li>
+                              ))}
+                            </ol>
+                            {planRes.warnings.map((w, i) => (
+                              <div key={i} style={{ marginTop: 8 }}>
+                                <NoticeBanner tone="warn" text={w} />
+                              </div>
+                            ))}
+                          </>
+                        ) : (
+                          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            干跑预演构建命令、远端目录、备份与重启步骤（不会修改远端）。
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {activePanel === 'remote' && (
+                    remoteLogs ? (
+                      <pre className="log-terminal mono" style={{ margin: 0 }}>
+                        {remoteLogs}
+                      </pre>
+                    ) : (
+                      <div style={{ padding: '26px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+                        点击右上角「拉取远端日志」读取最近 150 行线上服务输出。
+                      </div>
+                    )
+                  )}
+
+                  {activePanel === 'backups' && (
+                    backups.length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {backups.map((b) => (
+                          <div
+                            key={b.fullPath}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              padding: '9px 12px',
+                              borderRadius: 'var(--radius-sm)',
+                              background: 'var(--bg-surface-2)',
+                              border: '1px solid var(--border-subtle)',
+                              gap: 10,
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                                {b.name}
+                              </div>
+                              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                {b.modifiedAt} {b.sizeBytes > 0 ? `· ${(b.sizeBytes / 1024 / 1024).toFixed(2)} MB` : ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busyAction !== ''}
+                              onClick={() => setPendingRollbackBackup(b.name)}
+                            >
+                              <RotateCcw size={12} /> 回滚到此版
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={{ padding: '26px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+                        点击右上角「刷新备份列表」拉取远端可回滚的历史归档版本。
+                      </div>
+                    )
+                  )}
+                </div>
               </div>
             )}
           </div>
