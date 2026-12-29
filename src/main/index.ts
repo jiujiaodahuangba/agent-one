@@ -194,7 +194,7 @@ function broadcastTheme(applyThemeSource = false): void {
   }
   const resolved = resolveTheme(mode);
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setBackgroundColor(resolved === 'dark' ? '#131519' : '#f4f6f9');
+    mainWindow.setBackgroundColor(resolved === 'dark' ? '#09090b' : '#ffffff');
     mainWindow.webContents.send('agenti:themeUpdated', resolved);
   }
   toastManager.updateTheme(resolved);
@@ -224,7 +224,7 @@ function createMainWindow(): BrowserWindow {
     title: 'Agenti',
     autoHideMenuBar: process.platform !== 'darwin',
     ...(iconFile ? { icon: iconFile } : {}),
-    backgroundColor: isDark ? '#131519' : '#f4f6f9',
+    backgroundColor: isDark ? '#09090b' : '#ffffff',
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'index.js'),
       contextIsolation: true,

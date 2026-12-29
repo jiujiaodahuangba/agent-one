@@ -173,8 +173,16 @@ export function App() {
       <aside className="sidebar" style={{ width: sidebarWidth }}>
         <div className="brand-bar">
           <div className="brand-title">
-            <span className="brand-logo">A</span>
+            <span className="brand-logo" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M8 1.75L13.5 13.75H10.9L9.65 10.9H6.35L5.1 13.75H2.5L8 1.75ZM7.1 8.85H8.9L8 6.55L7.1 8.85Z"
+                  fill="currentColor"
+                />
+              </svg>
+            </span>
             <span>Agenti</span>
+            <span className="brand-version">v0.1</span>
           </div>
           <button
             type="button"
@@ -332,17 +340,24 @@ export function App() {
         <div className="sidebar-footer">
           <div className="status-mini-row">
             <span
-              style={{ cursor: 'pointer' }}
+              style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
               onClick={() => void window.agenti.toggleMonitor(!snapshot.status.running)}
               title="点击切换后台定时监控"
             >
               <span className={`status-dot-inline ${snapshot.status.running ? 'ok' : 'off'}`} />
-              {snapshot.status.running ? '定时监控中' : '监控已暂停'}
+              {snapshot.status.running ? '监控中' : '已暂停'}
             </span>
             <span
-              style={{ color: snapshot.status.mcpListening ? 'var(--success)' : 'var(--text-muted)' }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontWeight: 550,
+                color: snapshot.status.mcpListening ? 'var(--success)' : 'var(--text-muted)',
+              }}
               title={snapshot.status.mcpUrl || 'MCP 未启动'}
             >
+              <span className={`status-dot-inline ${snapshot.status.mcpListening ? 'ok' : 'off'}`} style={{ marginRight: 0 }} />
               {snapshot.status.mcpListening ? 'MCP 就绪' : 'MCP 离线'}
             </span>
           </div>

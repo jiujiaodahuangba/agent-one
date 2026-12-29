@@ -32,7 +32,17 @@ export function ToastApp() {
       onMouseEnter={() => window.agenti.toastSetPaused(true)}
       onMouseLeave={() => window.agenti.toastSetPaused(false)}
     >
-      <div className="toast-card">
+      <div
+        className="toast-card"
+        style={{
+          borderLeft:
+            payload.kind === 'approval'
+              ? '3px solid var(--warn)'
+              : payload.kind === 'task' && payload.taskEvent?.status === 'failed'
+                ? '3px solid var(--danger-solid)'
+                : undefined,
+        }}
+      >
         <div
           style={{
             display: 'flex',
@@ -40,12 +50,7 @@ export function ToastApp() {
             justifyContent: 'space-between',
             padding: '10px 14px',
             borderBottom: '1px solid var(--border-subtle)',
-            background:
-              payload.kind === 'approval'
-                ? 'var(--warn-soft)'
-                : payload.kind === 'task' && payload.taskEvent?.status === 'failed'
-                  ? 'var(--danger-soft)'
-                  : 'var(--bg-surface-2)',
+            background: 'var(--bg-surface)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
