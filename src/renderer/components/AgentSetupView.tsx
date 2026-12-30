@@ -1,12 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
-  Bot,
   Boxes,
   Bug,
   Check,
-  ChevronDown,
-  ChevronUp,
   Download,
   FolderSearch,
   KeyRound,
@@ -17,50 +14,29 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
-  Wrench,
   Zap,
 } from 'lucide-react';
 import { formatStackLabel } from '../../shared/formatters';
 import { parseSourceFromUrl } from '../../shared/sourceParser';
 import type {
-  AgentConfig,
   AgentHealthStatus,
   AgentiSnapshot,
   AppConfig,
   AutonomyLevel,
 } from '../../shared/types';
-import { AgentsView } from './AgentsView';
-import { AssetsView } from './AssetsView';
-import { PolicyMcpView } from './PolicyMcpView';
-import { ReleaseConsoleView } from './ReleaseConsoleView';
-import { SettingsView } from './SettingsView';
-import { SourcesView } from './SourcesView';
-import { TemplatesTeamView } from './TemplatesTeamView';
+import type { SettingsSection } from './AppSettingsView';
 import { NoticeBanner, StatusPill } from './UiPrimitives';
-
-type AdvancedSection =
-  | 'release'
-  | 'assets'
-  | 'sources'
-  | 'agents'
-  | 'templates'
-  | 'policy'
-  | 'settings';
 
 export function AgentSetupView({
   snapshot,
   agentHealthMap,
-  checkingHealth,
-  onRefreshHealth,
   onSaveConfig,
-  onOpenTask,
+  onOpenSettings,
 }: {
   snapshot: AgentiSnapshot;
   agentHealthMap: Record<string, AgentHealthStatus>;
-  checkingHealth: boolean;
-  onRefreshHealth: (force?: boolean, targetAgents?: AgentConfig[]) => Promise<void>;
   onSaveConfig: (next: AppConfig) => Promise<boolean>;
-  onOpenTask: (taskId: string) => void;
+  onOpenSettings: (section?: SettingsSection) => void;
 }) {
   const { config, status } = snapshot;
 
@@ -72,10 +48,6 @@ export function AgentSetupView({
   const [showQuickSourceForm, setShowQuickSourceForm] = useState(false);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
-
-  // Advanced full views are collapsed by default so everyday UX stays super clean
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [advancedTab, setAdvancedTab] = useState<AdvancedSection>('release');
 
   useEffect(() => {
     if (!memoryDirty) setMemoryDraft(config.agentMemory || '');
@@ -233,10 +205,7 @@ export function AgentSetupView({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => {
-              setAdvancedTab('release');
-              setAdvancedOpen(true);
-            }}
+            onClick={() => onOpenSettings('release')}
           >
             <Rocket size={13} /> 手动发布控制台
           </button>
@@ -434,10 +403,7 @@ export function AgentSetupView({
                     type="button"
                     className="btn btn-sm btn-ghost"
                     style={{ height: 22, padding: '0 6px', fontSize: 11.5 }}
-                    onClick={() => {
-                      setAdvancedTab('assets');
-                      setAdvancedOpen(true);
-                    }}
+                    onClick={() => onOpenSettings('assets')}
                   >
                     + 添加测试机 SSH
                   </button>
@@ -488,96 +454,11 @@ export function AgentSetupView({
           />
         </div>
 
-        {/* Collapsible Advanced Power-User Drawer */}
-        <div className="card" style={{ padding: advancedOpen ? '14px 16px' : '11px 16px' }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              cursor: 'pointer',
-              gap: 10,
-            }}
-            onClick={() => setAdvancedOpen((v) => !v)}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Wrench size={15} style={{ color: 'var(--text-muted)' }} />
-              <strong style={{ fontSize: 13 }}>高级运维与详细配置</strong>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                手动发布台、SSH/服务细项、AI 执行器、分工表、MCP 注册与运行日志（平时无需打开）
-              </span>
-            </div>
-            <button type="button" className="btn btn-sm btn-ghost">
-              {advancedOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              {advancedOpen ? '收起' : '展开'}
-            </button>
-          </div>
-
-          {advancedOpen && (
-            <div style={{ marginTop: 14, borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
-              <div className="tabs" style={{ marginBottom: 14, flexWrap: 'wrap' }}>
-                {(
-                  [
-                    ['release', '发布控制台', Rocket],
-                    ['assets', '项目与服务', Boxes],
-                    ['sources', '缺陷来源', Bug],
-                    ['agents', 'AI 执行器', Bot],
-                    ['templates', '模板与分工', BookOpen],
-                    ['policy', '门禁与 MCP', ShieldCheck],
-                    ['settings', '系统与日志', Settings],
-                  ] as const
-                ).map(([id, label, Icon]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`tab-btn ${advancedTab === id ? 'active' : ''}`}
-                    onClick={() => setAdvancedTab(id)}
-                  >
-                    <Icon size={12} /> {label}
-                  </button>
-                ))}
-              </div>
-
-              <div className={`advanced-embed-frame ${advancedTab === 'release' ? 'is-split' : 'is-flow'}`}>
-                {advancedTab === 'release' && (
-                  <ReleaseConsoleView
-                    snapshot={snapshot}
-                    onNavigate={(t) => {
-                      if (t === 'assets' || t === 'sources') setAdvancedTab(t);
-                    }}
-                  />
-                )}
-                {advancedTab === 'assets' && (
-                  <AssetsView snapshot={snapshot} onSaveConfig={onSaveConfig} />
-                )}
-                {advancedTab === 'sources' && (
-                  <SourcesView snapshot={snapshot} onSaveConfig={onSaveConfig} />
-                )}
-                {advancedTab === 'agents' && (
-                  <AgentsView
-                    snapshot={snapshot}
-                    healthMap={agentHealthMap}
-                    checkingHealth={checkingHealth}
-                    onRefreshHealth={onRefreshHealth}
-                    onSaveConfig={onSaveConfig}
-                  />
-                )}
-                {advancedTab === 'templates' && (
-                  <TemplatesTeamView snapshot={snapshot} onSaveConfig={onSaveConfig} />
-                )}
-                {advancedTab === 'policy' && (
-                  <PolicyMcpView
-                    snapshot={snapshot}
-                    onSaveConfig={onSaveConfig}
-                    onOpenTask={onOpenTask}
-                  />
-                )}
-                {advancedTab === 'settings' && (
-                  <SettingsView snapshot={snapshot} onSaveConfig={onSaveConfig} />
-                )}
-              </div>
-            </div>
-          )}
+        <div className="setup-settings-hint">
+          <span>需要调整 SSH / 服务参数、AI 执行器、模板分工、MCP 门禁或运行日志？</span>
+          <button type="button" className="btn btn-sm" onClick={() => onOpenSettings('settings')}>
+            <Settings size={13} /> 前往设置
+          </button>
         </div>
       </div>
     </div>

@@ -8,6 +8,7 @@ import {
   PanelLeftOpen,
   RefreshCw,
   Search,
+  Settings,
   ShieldCheck,
   Sun,
   Trash2,
@@ -25,16 +26,25 @@ import type {
 } from '../shared/types';
 import { AgentHomeView } from './components/AgentHomeView';
 import { AgentSetupView } from './components/AgentSetupView';
+import {
+  AppSettingsView,
+  isSettingsSection,
+  type SettingsSection,
+} from './components/AppSettingsView';
 import { InboxView } from './components/InboxView';
 import { ThreadView } from './components/ThreadView';
 import { ConfirmDialog, FloatingNoticeHost, pushFloatingNotice } from './components/UiPrimitives';
 
-type NavTab = 'home' | 'inbox' | 'setup' | 'thread';
+type NavTab = 'home' | 'inbox' | 'setup' | 'settings' | 'thread';
 
 export function App() {
   const [snapshot, setSnapshot] = useState<AgentiSnapshot | null>(null);
   const [theme, setTheme] = useState<ResolvedTheme>('light');
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => {
+    const saved = localStorage.getItem('agenti-settings-tab');
+    return isSettingsSection(saved) ? saved : 'settings';
+  });
   const [selectedIssueKey, setSelectedIssueKey] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [threadSearch, setThreadSearch] = useState('');
@@ -55,6 +65,14 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  const openSettings = (section?: SettingsSection) => {
+    if (section) {
+      setSettingsSection(section);
+      localStorage.setItem('agenti-settings-tab', section);
+    }
+    setActiveTab('settings');
+  };
 
   const toggleSidebarCollapsed = () => {
     setSidebarCollapsed((prev) => {
@@ -328,8 +346,8 @@ export function App() {
           <button
             type="button"
             className="topbar-pill no-drag"
-            onClick={() => setActiveTab('setup')}
-            title={snapshot.status.mcpUrl || '点击管理 MCP 与服务连接'}
+            onClick={() => openSettings('policy')}
+            title={snapshot.status.mcpUrl || '点击管理 MCP 与门禁策略'}
           >
             <span
               className={`status-dot-inline ${snapshot.status.mcpListening ? 'ok' : 'off'}`}
@@ -414,16 +432,11 @@ export function App() {
               {!sidebarCollapsed && (
                 <>
                   <span>连接与记忆</span>
-                  {pendingApprovalsCount > 0 ? (
-                    <span className="nav-badge warn">{pendingApprovalsCount} 待审</span>
-                  ) : (
-                    <span className="nav-badge">
-                      {snapshot.config.services.length > 0 ? `${snapshot.config.services.length} 服务` : '引导'}
-                    </span>
-                  )}
+                  <span className="nav-badge">
+                    {snapshot.config.services.length > 0 ? `${snapshot.config.services.length} 服务` : '引导'}
+                  </span>
                 </>
               )}
-              {sidebarCollapsed && pendingApprovalsCount > 0 && <span className="rail-dot warn" />}
             </button>
           </div>
 
@@ -501,6 +514,27 @@ export function App() {
           ) : (
             <div style={{ flex: 1 }} />
           )}
+
+          {/* Sidebar Footer: Dedicated Settings Entry */}
+          <div className="sidebar-footer">
+            <button
+              type="button"
+              className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
+              title={sidebarCollapsed ? '设置（高级运维与详细配置）' : '打开高级运维与详细配置'}
+              onClick={() => openSettings(pendingApprovalsCount > 0 ? 'policy' : undefined)}
+            >
+              <Settings size={16} />
+              {!sidebarCollapsed && (
+                <>
+                  <span>设置</span>
+                  {pendingApprovalsCount > 0 ? (
+                    <span className="nav-badge warn">{pendingApprovalsCount} 待审</span>
+                  ) : null}
+                </>
+              )}
+              {sidebarCollapsed && pendingApprovalsCount > 0 && <span className="rail-dot warn" />}
+            </button>
+          </div>
         </aside>
 
         {/* Floating Splitter Gap */}
@@ -555,6 +589,19 @@ export function App() {
             <AgentSetupView
               snapshot={snapshot}
               agentHealthMap={agentHealthMap}
+              onSaveConfig={handleSaveConfig}
+              onOpenSettings={openSettings}
+            />
+          )}
+          {activeTab === 'settings' && (
+            <AppSettingsView
+              snapshot={snapshot}
+              section={settingsSection}
+              onSectionChange={(next) => {
+                setSettingsSection(next);
+                localStorage.setItem('agenti-settings-tab', next);
+              }}
+              agentHealthMap={agentHealthMap}
               checkingHealth={checkingHealth}
               onRefreshHealth={refreshAgentsHealth}
               onSaveConfig={handleSaveConfig}
@@ -562,6 +609,7 @@ export function App() {
                 setSelectedTaskId(tid);
                 setActiveTab('thread');
               }}
+              onOpenSetup={() => setActiveTab('setup')}
             />
           )}
           {activeTab === 'thread' && activeTask && (
