@@ -238,9 +238,48 @@ function clipDiffOutput(diffText: string, maxLines = 450, maxChars = 90_000): {
   return { diffText: text, truncated };
 }
 
+function getFileDirtyFingerprint(workDir: string, relPath: string, status: GitChangedFile['status']): string {
+  try {
+    const abs = path.join(workDir, relPath);
+    if (!fs.existsSync(abs)) return `${status}|missing`;
+    const stat = fs.statSync(abs);
+    return `${status}|${stat.size}|${Math.trunc(stat.mtimeMs)}`;
+  } catch {
+    return `${status}|err`;
+  }
+}
+
+/**
+ * Capture a lightweight fingerprint map of pre-existing uncommitted files in a repo
+ * before a task starts, so the thread Diff panel only shows files actually modified by this task.
+ */
+export async function captureRepoDirtyBaseline(workDir: string): Promise<Record<string, string>> {
+  const dir = (workDir || '').trim();
+  if (!dir || !fs.existsSync(dir)) return {};
+  const inside = await isGitRepo(dir);
+  if (!inside) return {};
+  try {
+    const statusRes = await spawnCommand(
+      'git',
+      ['-C', dir, 'status', '--porcelain=v1', '-z', '-uall'],
+      { timeoutMs: 6_000, preserveWhitespace: true },
+    );
+    if (statusRes.code !== 0) return {};
+    const porcelain = parseGitPorcelainZ(statusRes.stdout);
+    const baseline: Record<string, string> = {};
+    for (const item of porcelain.slice(0, 400)) {
+      baseline[item.path] = getFileDirtyFingerprint(dir, item.path, item.status);
+    }
+    return baseline;
+  } catch {
+    return {};
+  }
+}
+
 export async function getRepoDiffSummary(
   workDir: string,
   baseBranch?: string,
+  baselineDirtyFiles?: Record<string, string>,
 ): Promise<GitDiffSummaryResult> {
   const dir = (workDir || '').trim();
   if (!dir || !fs.existsSync(dir)) {
@@ -278,7 +317,14 @@ export async function getRepoDiffSummary(
       ['-C', dir, 'status', '--porcelain=v1', '-z', '-uall'],
       { timeoutMs: 8_000, preserveWhitespace: true },
     );
-    const porcelain = statusRes.code === 0 ? parseGitPorcelainZ(statusRes.stdout) : [];
+    const rawPorcelain = statusRes.code === 0 ? parseGitPorcelainZ(statusRes.stdout) : [];
+    const porcelain = baselineDirtyFiles
+      ? rawPorcelain.filter((item) => {
+          const prevFp = baselineDirtyFiles[item.path];
+          if (!prevFp) return true;
+          return getFileDirtyFingerprint(dir, item.path, item.status) !== prevFp;
+        })
+      : rawPorcelain;
 
     if (porcelain.length > 0) {
       let numstatRes = await spawnCommand(
@@ -1216,15 +1262,26 @@ export async function runAgentStart(params: AgentStartParams): Promise<AgentRunR
       throw new Error(res.stderr || res.stdout || `t3 thread start 失败（退出码 ${res.code}）`);
     }
     let threadId = '';
+    let resolvedWorkDir = repoPath;
     try {
       const parsed = JSON.parse(res.stdout);
       threadId = String(parsed.threadId || parsed.id || parsed.thread?.id || '');
+      const wtCandidate = String(
+        parsed.worktreePath ||
+          parsed.thread?.worktreePath ||
+          parsed.cwd ||
+          parsed.workspacePath ||
+          '',
+      ).trim();
+      if (wtCandidate && fs.existsSync(wtCandidate)) {
+        resolvedWorkDir = wtCandidate;
+      }
     } catch {
       threadId = res.stdout.trim().split(/\s+/)[0] || '';
     }
     return {
       sessionId: threadId || undefined,
-      workDir: repoPath,
+      workDir: resolvedWorkDir,
       status: 'running',
       summary: `已在 T3 Code 启动后台线程（ID: ${threadId || '-'}），点击「同步进度」或「打开 T3 Code」查看实时进展。`,
       rawLog: res.stdout,
@@ -1654,6 +1711,7 @@ export async function refreshT3TaskState(
 ): Promise<{
   status: 'running' | 'completed' | 'failed';
   summary: string;
+  workDir?: string;
   messages: Array<{ role: 'user' | 'assistant' | 'system'; text: string; createdAt: string }>;
 }> {
   const bin = resolveAgentCliPath(agent);
@@ -1668,6 +1726,14 @@ export async function refreshT3TaskState(
     const rawState = String(
       parsed.state || parsed.status || parsed.thread?.state || parsed.thread?.status || 'running',
     ).toLowerCase();
+    const wtCandidate = String(
+      parsed.worktreePath ||
+        parsed.thread?.worktreePath ||
+        parsed.cwd ||
+        parsed.workspacePath ||
+        '',
+    ).trim();
+    const workDir = wtCandidate && fs.existsSync(wtCandidate) ? wtCandidate : undefined;
     const rawMsgs = Array.isArray(parsed.messages)
       ? parsed.messages
       : Array.isArray(parsed.thread?.messages)
@@ -1697,6 +1763,7 @@ export async function refreshT3TaskState(
     return {
       status,
       summary: (errText || lastAssistant?.text || `线程状态：${rawState}`).slice(0, 800),
+      workDir,
       messages,
     };
   } catch {

@@ -177,7 +177,11 @@ export function ThreadView({
     if (!dir) return;
     setLoadingDiff(true);
     try {
-      const res = await window.agenti.getRepoDiffSummary(dir, task.baseBranch);
+      const res = await window.agenti.getRepoDiffSummary(
+        dir,
+        task.baseBranch,
+        task.baselineDirtyFiles,
+      );
       setDiffSummary(res);
     } finally {
       setLoadingDiff(false);

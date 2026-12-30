@@ -58,6 +58,7 @@ import {
 } from './agent-runtime/prompt';
 import { candidateToServiceAsset, discoverWorkspaceServices } from './workspaceScanner';
 import {
+  captureRepoDirtyBaseline,
   checkRepoGitPreflight,
   isAbortError,
   openAgentApp,
@@ -1198,6 +1199,9 @@ export class AgentiOrchestrator {
     task.phase = 'investigating';
     task.runStartedAt = new Date(startMs).toISOString();
     task.updatedAt = task.runStartedAt;
+    if (!task.baselineDirtyFiles) {
+      task.baselineDirtyFiles = await captureRepoDirtyBaseline(task.repoPath);
+    }
     this.store.upsertTask(task);
     this.emitState();
 
@@ -1270,6 +1274,13 @@ export class AgentiOrchestrator {
       const durationMs = Date.now() - startMs;
       task.sessionId = res.sessionId || task.sessionId;
       task.workDir = res.workDir;
+      // If a brand-new isolated worktree was created, its dirty baseline is empty
+      if (
+        res.workDir &&
+        path.resolve(res.workDir).toLowerCase() !== path.resolve(task.repoPath).toLowerCase()
+      ) {
+        task.baselineDirtyFiles = {};
+      }
       task.lastDurationMs = durationMs;
       task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
       task.streamingText = undefined;
@@ -1346,6 +1357,9 @@ export class AgentiOrchestrator {
     task.phase = 'investigating';
     task.runStartedAt = new Date(startMs).toISOString();
     task.updatedAt = task.runStartedAt;
+    if (!task.baselineDirtyFiles) {
+      task.baselineDirtyFiles = await captureRepoDirtyBaseline(task.repoPath);
+    }
     task.messages.push({
       role: 'user',
       text: userPrompt,
@@ -1423,6 +1437,13 @@ export class AgentiOrchestrator {
       const durationMs = Date.now() - startMs;
       task.sessionId = res.sessionId || task.sessionId;
       task.workDir = res.workDir;
+      // If a brand-new isolated worktree was created, its dirty baseline is empty
+      if (
+        res.workDir &&
+        path.resolve(res.workDir).toLowerCase() !== path.resolve(task.repoPath).toLowerCase()
+      ) {
+        task.baselineDirtyFiles = {};
+      }
       task.lastDurationMs = durationMs;
       task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
       task.streamingText = undefined;
@@ -1515,6 +1536,12 @@ export class AgentiOrchestrator {
     try {
       const state = await refreshT3TaskState(agent, task.sessionId);
       task.summary = state.summary;
+      if (state.workDir && state.workDir !== task.workDir) {
+        task.workDir = state.workDir;
+        if (path.resolve(state.workDir).toLowerCase() !== path.resolve(task.repoPath).toLowerCase()) {
+          task.baselineDirtyFiles = {};
+        }
+      }
       if (state.messages.length > 0) {
         task.messages = state.messages.map((m) => ({
           role: m.role,

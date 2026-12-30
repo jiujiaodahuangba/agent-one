@@ -582,8 +582,10 @@ function registerIpcHandlers(): void {
 
   // Git & Agents Health
   ipcMain.handle('agenti:listGitBranches', (_e, repoPath: string) => listGitBranches(repoPath));
-  ipcMain.handle('agenti:getRepoDiffSummary', (_e, workDir: string, baseBranch?: string) =>
-    getRepoDiffSummary(workDir, baseBranch),
+  ipcMain.handle(
+    'agenti:getRepoDiffSummary',
+    (_e, workDir: string, baseBranch?: string, baselineDirtyFiles?: Record<string, string>) =>
+      getRepoDiffSummary(workDir, baseBranch, baselineDirtyFiles),
   );
   ipcMain.handle('agenti:getRepoFileDiff', (_e, params) => getRepoFileDiff(params));
   ipcMain.handle(

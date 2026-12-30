@@ -813,6 +813,8 @@ export interface DeliveryTask {
   repoPath: string;
   extraRepoPaths?: string[];
   workDir?: string;
+  /** Snapshot of pre-existing dirty files before this task started (path -> status|size|mtime) to avoid showing unrelated repo changes */
+  baselineDirtyFiles?: Record<string, string>;
   mode: DispatchMode;
   autonomyLevel: AutonomyLevel;
   gatesOverride?: Partial<SafetyGates>;
@@ -1257,7 +1259,11 @@ export interface AgentiApi {
     lines?: number;
   }) => Promise<{ ok: boolean; logs?: string; error?: string }>;
   listGitBranches: (repoPath: string) => Promise<GitBranchesResult>;
-  getRepoDiffSummary: (workDir: string, baseBranch?: string) => Promise<GitDiffSummaryResult>;
+  getRepoDiffSummary: (
+    workDir: string,
+    baseBranch?: string,
+    baselineDirtyFiles?: Record<string, string>,
+  ) => Promise<GitDiffSummaryResult>;
   getRepoFileDiff: (params: {
     workDir: string;
     filePath: string;

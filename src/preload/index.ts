@@ -56,8 +56,8 @@ const api: AgentiApi = {
   checkServiceStatus: (serviceId) => ipcRenderer.invoke('agenti:checkServiceStatus', serviceId),
   fetchServiceLogs: (params) => ipcRenderer.invoke('agenti:fetchServiceLogs', params),
   listGitBranches: (repoPath) => ipcRenderer.invoke('agenti:listGitBranches', repoPath),
-  getRepoDiffSummary: (workDir, baseBranch) =>
-    ipcRenderer.invoke('agenti:getRepoDiffSummary', workDir, baseBranch),
+  getRepoDiffSummary: (workDir, baseBranch, baselineDirtyFiles) =>
+    ipcRenderer.invoke('agenti:getRepoDiffSummary', workDir, baseBranch, baselineDirtyFiles),
   getRepoFileDiff: (params) => ipcRenderer.invoke('agenti:getRepoFileDiff', params),
   checkAgentsHealth: (agents, options) =>
     ipcRenderer.invoke('agenti:checkAgentsHealth', agents, options),

@@ -25,6 +25,7 @@ const scannerMod = await import('../dist-electron/main/workspaceScanner.js');
 const triageMod = await import('../dist-electron/main/triageEngine.js');
 const memoryMod = await import('../dist-electron/main/memoryExtractor.js');
 const mcpRegMod = await import('../dist-electron/main/agent-runtime/mcpRegistrar.js');
+const runnerMod = await import('../dist-electron/main/agent-runtime/runner.js');
 
 const {
   DEFAULT_SAFETY_GATES,
@@ -46,6 +47,7 @@ const { triageIncomingIssue } = triageMod.default || triageMod;
 const { extractErrorHighlightFromLogs, extractMemoryCandidatesFromText, appendRuleToAgentMemory } =
   memoryMod.default || memoryMod;
 const { verifyOrAutoRegisterAgentMcp } = mcpRegMod.default || mcpRegMod;
+const { captureRepoDirtyBaseline, getRepoDiffSummary } = runnerMod.default || runnerMod;
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `agenti-test-${prefix}-`));
@@ -1630,4 +1632,44 @@ test('Proactive autonomy engines: A(triage), B(log highlight), C(memory extracti
     mcpServerListening: true,
   });
   assert.equal(customCheck.registered, false);
+});
+
+// ============================================================================
+// 10. Thread Diff Baseline Filtering (Pre-existing Dirty Repo Noise Suppression)
+// ============================================================================
+test('captureRepoDirtyBaseline + getRepoDiffSummary hides untouched pre-existing dirty files and surfaces only thread edits', async () => {
+  const dir = makeTempDir('diff-baseline');
+  const git = (args) =>
+    new Promise((resolve, reject) => {
+      const p = spawn('git', args, { cwd: dir });
+      p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`git ${args.join(' ')} exited ${code}`))));
+    });
+  try {
+    await git(['init']);
+    await git(['config', 'user.email', 'ci@agenti.local']);
+    await git(['config', 'user.name', 'Agenti CI']);
+    fs.writeFileSync(path.join(dir, 'base.txt'), 'v1\n');
+    await git(['add', 'base.txt']);
+    await git(['commit', '-m', 'init']);
+
+    // Pre-existing uncommitted noise before thread starts
+    fs.writeFileSync(path.join(dir, 'preexisting-dirty.txt'), 'old local wip\n');
+    fs.writeFileSync(path.join(dir, 'base.txt'), 'v1\nlocal-wip\n');
+
+    const baseline = await captureRepoDirtyBaseline(dir);
+    assert.ok(baseline['preexisting-dirty.txt']);
+    assert.ok(baseline['base.txt']);
+
+    // Pure chat turn touches nothing -> diff must be clean (0 files)
+    const beforeEdit = await getRepoDiffSummary(dir, 'HEAD', baseline);
+    assert.equal(beforeEdit.files.length, 0);
+
+    // Now the agent actually creates a new file during the thread -> ONLY that file appears
+    fs.writeFileSync(path.join(dir, 'agent-fix.txt'), 'fixed by agent\n');
+    const afterEdit = await getRepoDiffSummary(dir, 'HEAD', baseline);
+    assert.equal(afterEdit.files.length, 1);
+    assert.equal(afterEdit.files[0].path, 'agent-fix.txt');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
