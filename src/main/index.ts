@@ -697,6 +697,26 @@ function registerIpcHandlers(): void {
   ipcMain.handle('agenti:dismissMemorySuggestion', (_e, suggestionId: string) =>
     orchestrator!.dismissMemorySuggestion(suggestionId),
   );
+  ipcMain.handle('agenti:integrateTaskBranch', (e, params) => {
+    assertTrustedSender(e);
+    return orchestrator!.integrateTaskBranch(params);
+  });
+  ipcMain.handle('agenti:cleanupTaskWorktree', (e, params) => {
+    assertTrustedSender(e);
+    return orchestrator!.cleanupTaskWorktree(params);
+  });
+  ipcMain.handle('agenti:escalateTaskToFix', (e, params) => {
+    assertTrustedSender(e);
+    return orchestrator!.escalateTaskToFix(params);
+  });
+  ipcMain.handle('agenti:runDeployPlan', (e, params) => {
+    assertTrustedSender(e);
+    return orchestrator!.runDeployPlan(params || {});
+  });
+  ipcMain.handle('agenti:searchSimilarCases', (_e, params) => ({
+    ok: true,
+    hits: orchestrator!.searchSimilarCases(params),
+  }));
 
   // OS Helpers & Logs
   ipcMain.handle('agenti:openPath', async (e, targetPath: string) => {
@@ -919,11 +939,14 @@ if (!gotLock) {
         },
         onServiceAlert: (alert) => {
           const cfg = store!.getConfig();
+          const suspectHint = alert.suspectIssueExternalId
+            ? ` · 疑似与 #${alert.suspectIssueExternalId} 刚发版有关`
+            : '';
           toastManager.show({
             id: `svc-alert-${alert.id}-${Date.now()}`,
             kind: 'service_alert',
             title: `服务异常告警：${alert.serviceName}`,
-            subtitle: `${alert.status === 'stopped' ? '已停止' : '状态异常'} · ${alert.summary}`,
+            subtitle: `${alert.status === 'stopped' ? '已停止' : '状态异常'}${suspectHint} · ${alert.summary}`,
             durationSeconds: 0,
             playSound: cfg.toast.playSound,
             theme: resolveTheme(cfg.app.theme),
@@ -935,6 +958,9 @@ if (!gotLock) {
               status: alert.status,
               summary: alert.summary,
               errorHighlight: alert.errorHighlight,
+              suspectTaskId: alert.suspectTaskId,
+              suspectIssueExternalId: alert.suspectIssueExternalId,
+              suspectBackupName: alert.suspectBackupName,
             },
           });
         },

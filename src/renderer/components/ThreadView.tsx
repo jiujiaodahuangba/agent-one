@@ -12,11 +12,14 @@ import {
   FileDiff,
   FolderOpen,
   GitFork,
+  GitMerge,
   Play,
   RefreshCw,
   Rocket,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Square,
   Terminal,
   Trash2,
@@ -140,6 +143,7 @@ export function ThreadView({
   const [selectedApprovalOptions, setSelectedApprovalOptions] = useState<Record<string, string>>({});
   const [decidingId, setDecidingId] = useState('');
   const [sending, setSending] = useState(false);
+  const [busyAction, setBusyAction] = useState('');
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
   const [handoffAction, setHandoffAction] = useState<IssueHandoffAction | null>(null);
   const [showRawLog, setShowRawLog] = useState(false);
@@ -444,6 +448,16 @@ export function ThreadView({
           {formatAutonomyLabel(task.autonomyLevel)}
         </StatusPill>
         <StatusPill>{formatModeShortLabel(task.mode)}</StatusPill>
+        {task.integratedIntoBranch && (
+          <StatusPill tone="success" title={task.integratedCommitHash || ''}>
+            <GitMerge size={11} /> 已合入 {task.integratedIntoBranch}
+          </StatusPill>
+        )}
+        {task.verifiedAt && (
+          <StatusPill tone="success" title={`业务接口自验通过于 ${task.verifiedAt}`}>
+            <ShieldCheck size={11} /> 业务已自验
+          </StatusPill>
+        )}
         {isRunning && liveElapsedMs > 0 ? (
           <StatusPill tone="accent">
             <Clock size={11} /> 运行中 {formatDuration(liveElapsedMs)}
@@ -453,9 +467,58 @@ export function ThreadView({
             <Clock size={12} /> {formatDuration(task.totalDurationMs)}
           </span>
         ) : null}
-        <span className="mono" style={{ marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' }}>
-          {task.sourceName} · {task.branchName || task.baseBranch || '当前分支'}
-        </span>
+        <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {task.mode === 'worktree-fix' && !task.integratedIntoBranch && !isRunning && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ height: 22, padding: '0 8px', fontSize: 11.25 }}
+              disabled={busyAction === 'integrate'}
+              title={`将 ${task.branchName || 'Worktree 分支'} 无冲突合入测试基线分支并推送`}
+              onClick={async () => {
+                setBusyAction('integrate');
+                try {
+                  const res = await window.agenti.integrateTaskBranch({ taskId: task.id });
+                  setNotice({ tone: res.ok ? 'success' : 'error', text: res.summary });
+                } finally {
+                  setBusyAction('');
+                }
+              }}
+            >
+              <GitMerge size={11} />
+              {busyAction === 'integrate'
+                ? '合入中...'
+                : `合入 ${task.resolvedBaseBranch || task.baseBranch || '基线'}`}
+            </button>
+          )}
+          {task.mode === 'worktree-fix' &&
+            task.workDir &&
+            task.workDir !== task.repoPath &&
+            !task.worktreeCleanedAt &&
+            !isRunning && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ height: 22, padding: '0 6px', fontSize: 11.25 }}
+                disabled={busyAction === 'cleanup-wt'}
+                title="安全回收当前隔离 Worktree 目录（若有未提交改动会自动保护拒绝）"
+                onClick={async () => {
+                  setBusyAction('cleanup-wt');
+                  try {
+                    const res = await window.agenti.cleanupTaskWorktree({ taskId: task.id });
+                    setNotice({ tone: res.ok ? 'success' : 'warn', text: res.message });
+                  } finally {
+                    setBusyAction('');
+                  }
+                }}
+              >
+                {busyAction === 'cleanup-wt' ? '清理中...' : '清理 Worktree'}
+              </button>
+            )}
+          <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+            {task.sourceName} · {task.branchName || task.baseBranch || '当前分支'}
+          </span>
+        </div>
       </div>
 
       {/* Scrollable Thread Canvas */}
@@ -480,6 +543,73 @@ export function ThreadView({
             defaultCollapsed
             compact
           />
+        )}
+
+        {/* 0b. Structured Triage Verdict Escalation Card */}
+        {task.triageVerdict && (
+          <div className="delivery-card" style={{ borderColor: 'var(--accent-border, var(--border-strong))' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 650 }}>
+                <Sparkles size={15} style={{ color: 'var(--accent-text)' }} />
+                AI 初诊结论
+                <StatusPill tone={task.triageVerdict.confidence === 'high' ? 'success' : 'warn'}>
+                  置信度：{task.triageVerdict.confidence}
+                </StatusPill>
+                <StatusPill tone="purple">归属：{task.triageVerdict.ownerRole}</StatusPill>
+                {task.triageVerdict.targetServiceName && (
+                  <StatusPill tone="accent">{task.triageVerdict.targetServiceName}</StatusPill>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {task.mode === 'analyze-only' && !isRunning && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={busyAction === 'escalate'}
+                    onClick={async () => {
+                      setBusyAction('escalate');
+                      try {
+                        const res = await window.agenti.escalateTaskToFix({
+                          taskId: task.id,
+                          serviceId: task.triageVerdict?.targetServiceId,
+                        });
+                        setNotice({
+                          tone: res.ok ? 'success' : 'error',
+                          text: res.ok
+                            ? '已切入目标服务 Worktree 修复模式并继续执行'
+                            : res.error || '升档修复失败',
+                        });
+                      } finally {
+                        setBusyAction('');
+                      }
+                    }}
+                  >
+                    <Play size={12} />
+                    {busyAction === 'escalate' ? '升档中...' : '切入 Worktree 立即修复'}
+                  </button>
+                )}
+                {boundIssue && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setHandoffAction('assign')}
+                  >
+                    <UserPlus size={12} /> 采纳转派
+                  </button>
+                )}
+              </div>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 8 }}>
+              {task.triageVerdict.rootCause}
+            </div>
+            {task.triageVerdict.suspectFiles && task.triageVerdict.suspectFiles.length > 0 && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                {task.triageVerdict.suspectFiles.map((f) => (
+                  <StatusPill key={f}>{f}</StatusPill>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         {/* 1. Structured Pending Approval Cards */}
@@ -646,12 +776,33 @@ export function ThreadView({
                     ))}
                   </div>
                 )}
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {task.impact.releasePlan.map((step) => (
-                    <StatusPill key={step.serviceId} tone="accent">
-                      {step.order}. {step.serviceName} ({step.action})
-                    </StatusPill>
-                  ))}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {task.impact.releasePlan.map((step) => (
+                      <StatusPill key={step.serviceId} tone="accent">
+                        {step.order}. {step.serviceName} ({step.action})
+                      </StatusPill>
+                    ))}
+                  </div>
+                  {task.impact.releasePlan.some((s) => s.action !== 'skip-docs-only') && !isRunning && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={busyAction === 'deploy-plan'}
+                      onClick={async () => {
+                        setBusyAction('deploy-plan');
+                        try {
+                          const res = await window.agenti.runDeployPlan({ taskId: task.id });
+                          setNotice({ tone: res.ok ? 'success' : 'error', text: res.summary });
+                        } finally {
+                          setBusyAction('');
+                        }
+                      }}
+                    >
+                      <Rocket size={12} />
+                      {busyAction === 'deploy-plan' ? '拓扑发布中...' : '按拓扑序一键发布'}
+                    </button>
+                  )}
                 </div>
               </>
             )}

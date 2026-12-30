@@ -2545,17 +2545,32 @@ export function AssetsView({
                                 <input
                                   className="input input-sm"
                                   type="password"
-                                  placeholder="密码（加密存储）"
+                                  placeholder="密码（加密存储，不会暴露给模型）"
                                   value={db.password || ''}
                                   onChange={(e) => updateDb({ password: e.target.value })}
                                 />
-                                <input
-                                  className="input input-sm mono"
-                                  placeholder="可选：完整连接 URL / 备注"
-                                  value={db.connectionUrl || ''}
-                                  onChange={(e) => updateDb({ connectionUrl: e.target.value })}
-                                />
+                                <select
+                                  className="select select-sm"
+                                  value={db.sshServerId || ''}
+                                  title="可选：通过已配置的测试机 SSH 隧道直连内网数据库"
+                                  onChange={(e) =>
+                                    updateDb({ sshServerId: e.target.value || undefined })
+                                  }
+                                >
+                                  <option value="">直连（无需 SSH 隧道）</option>
+                                  {draft.servers.map((srv) => (
+                                    <option key={srv.id} value={srv.id}>
+                                      SSH 隧道：{srv.name} ({srv.host})
+                                    </option>
+                                  ))}
+                                </select>
                               </div>
+                              <input
+                                className="input input-sm mono"
+                                placeholder="可选：完整连接 URL（加密存储，不会暴露给模型）"
+                                value={db.connectionUrl || ''}
+                                onChange={(e) => updateDb({ connectionUrl: e.target.value })}
+                              />
                             </div>
                           );
                         })}

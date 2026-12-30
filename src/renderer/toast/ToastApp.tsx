@@ -172,6 +172,9 @@ export function ToastApp() {
               <div className="toast-item-title">
                 {payload.serviceAlertEvent.serviceName}（
                 {payload.serviceAlertEvent.status === 'stopped' ? '已停止' : '状态异常'}）
+                {payload.serviceAlertEvent.suspectIssueExternalId
+                  ? ` · 疑似 #${payload.serviceAlertEvent.suspectIssueExternalId} 发版引起`
+                  : ''}
               </div>
               <div className="toast-item-desc">{payload.serviceAlertEvent.summary}</div>
               {payload.serviceAlertEvent.errorHighlight && (
@@ -274,6 +277,15 @@ export function ToastApp() {
 
           {payload.kind === 'service_alert' && payload.serviceAlertEvent && (
             <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
+              {payload.serviceAlertEvent.suspectTaskId && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => window.agenti.toastOpenTask(payload.serviceAlertEvent!.suspectTaskId!)}
+                >
+                  原发版线程
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-sm"

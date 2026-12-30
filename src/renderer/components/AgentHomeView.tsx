@@ -25,6 +25,8 @@ import {
   formatSelectedOptionNote,
   resolveApprovalOptions,
 } from '../../shared/approvalOptions';
+import { computeAgentDeliveryMetrics } from '../../shared/agentMetrics';
+import { formatDuration } from '../../shared/formatters';
 import { isIssueOpen } from '../../shared/issueFilters';
 import type {
   AgentConfig,
@@ -140,6 +142,7 @@ export function AgentHomeView({
     () => serviceAlerts.filter((a) => !a.acknowledged),
     [serviceAlerts],
   );
+  const metrics = useMemo(() => computeAgentDeliveryMetrics(snapshot), [snapshot]);
 
   // D. Pre-dispatch MCP connectivity check for currently selected engine
   const selectedAgentMcpStatus = useMemo(() => {
@@ -367,6 +370,11 @@ export function AgentHomeView({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 650, fontSize: 13.5 }}>服务异常告警：{alert.serviceName}</span>
                       <StatusPill tone="danger">{alert.status === 'stopped' ? '已停止' : '状态异常'}</StatusPill>
+                      {alert.suspectIssueExternalId && (
+                        <StatusPill tone="warn">
+                          疑似与 #{alert.suspectIssueExternalId} 刚发版有关
+                        </StatusPill>
+                      )}
                       <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{alert.summary}</span>
                     </div>
                     {alert.errorHighlight && (
@@ -374,7 +382,16 @@ export function AgentHomeView({
                     )}
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                  {alert.suspectTaskId && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onOpenTask(alert.suspectTaskId!)}
+                    >
+                      原发版线程
+                    </button>
+                  )}
                   {alert.investigateTaskId ? (
                     <button
                       type="button"
@@ -414,6 +431,44 @@ export function AgentHomeView({
               </div>
             </div>
           ))}
+
+          {/* Delivery Telemetry Strip (derived locally from tasks & issueEvents) */}
+          {metrics.totalTasks > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                padding: '7px 12px',
+                borderRadius: 'var(--radius-md)',
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border-subtle)',
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <Activity size={13} style={{ color: 'var(--accent-text)' }} />
+              <strong>交付效能</strong>
+              <StatusPill tone="accent">任务 {metrics.completedTasks}/{metrics.totalTasks}</StatusPill>
+              {metrics.firstPassRate !== null && (
+                <StatusPill tone={metrics.firstPassRate >= 80 ? 'success' : 'warn'}>
+                  一次通过率 {metrics.firstPassRate}%
+                </StatusPill>
+              )}
+              {metrics.deploySuccessRate !== null && (
+                <StatusPill tone={metrics.deploySuccessRate >= 80 ? 'success' : 'warn'}>
+                  发版成功 {metrics.deploySuccessRate}% ({metrics.totalDeploys})
+                </StatusPill>
+              )}
+              {metrics.avgDurationMs !== null && (
+                <StatusPill>平均耗时 {formatDuration(metrics.avgDurationMs)}</StatusPill>
+              )}
+              {metrics.approvalInterceptions > 0 && (
+                <StatusPill tone="purple">门禁审批 {metrics.approvalInterceptions}</StatusPill>
+              )}
+            </div>
+          )}
 
           {/* Hero Greeting + Floating Glass Chat Composer */}
           <div className="agent-hero">
@@ -473,7 +528,7 @@ export function AgentHomeView({
                 padding: '4px 4px',
                 fontSize: 13.75,
               }}
-              placeholder="例如：排查今天新指派给我的缺陷并修复发布到测试环境；或：检查 base-business 线上日志..."
+              placeholder="例如：排查今天新指派给我的缺陷并修复发布到测试环境；或：检查 order-api 服务运行日志..."
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={(e) => {

@@ -4,6 +4,7 @@ import type {
   AppConfig,
   AutonomyLevel,
   DispatchMode,
+  IssueDetail,
   IssueItem,
   RoutePolicyRule,
   ServiceAsset,
@@ -92,7 +93,11 @@ export function matchRuleForIssueConfig(
  * - Ambiguous / vague / high-risk product-confirmation issue -> safely downgrade to analyze-only
  * - No repo configured at all -> skip cleanly
  */
-export function triageIncomingIssue(issue: IssueItem, config: AppConfig): TriageDecision {
+export function triageIncomingIssue(
+  issue: IssueItem,
+  config: AppConfig,
+  detail?: IssueDetail,
+): TriageDecision {
   const defaultMode: DispatchMode = config.dispatch.defaultMode || 'worktree-fix';
   const defaultAutonomy: AutonomyLevel = config.policy.defaultAutonomyLevel || 'approve-before-release';
 
@@ -123,9 +128,19 @@ export function triageIncomingIssue(issue: IssueItem, config: AppConfig): Triage
     };
   }
 
+  const detailDesc = (detail?.descriptionText || issue.description || '').trim();
+  const activityText = (detail?.activities || [])
+    .slice(-6)
+    .map((a) => `${a.summary || ''} ${a.comment || ''}`)
+    .join(' ');
+  const attachmentText = (detail?.attachments || []).map((a) => a.title || '').join(' ');
+  const hasScreenshots = Boolean(detail?.attachments?.some((a) => a.isImage));
+
   const haystack = [
     issue.title || '',
-    issue.description || '',
+    detailDesc,
+    activityText,
+    attachmentText,
     issue.projectName || '',
     issue.moduleTitle || '',
     ...(issue.labels || []),
@@ -135,8 +150,9 @@ export function triageIncomingIssue(issue: IssueItem, config: AppConfig): Triage
 
   const hitAmbiguousKeyword = AMBIGUOUS_OR_PRODUCT_KEYWORDS.find((kw) => haystack.includes(kw));
   const titleLen = (issue.title || '').trim().length;
-  const descLen = (issue.description || '').trim().length;
-  const isVague = titleLen < 8 && descLen < 20 && !(issue.moduleTitle || '').trim();
+  const descLen = detailDesc.length;
+  const isVague =
+    titleLen < 8 && descLen < 20 && !(issue.moduleTitle || '').trim() && !hasScreenshots;
 
   // 1. Explicit rule match
   if (rule) {

@@ -22,12 +22,15 @@ export type IssueTimelineCategory = 'all' | 'code' | 'release' | 'handoff' | 'ap
 export function getTimelineEventCategory(kind: IssueTimelineEventKind): Exclude<IssueTimelineCategory, 'all'> | 'other' {
   switch (kind) {
     case 'commit_push':
+    case 'branch_integrated':
       return 'code';
     case 'deploy':
+    case 'verified':
     case 'rollback':
       return 'release';
     case 'resolve':
     case 'assign':
+    case 'reopened':
     case 'park':
       return 'handoff';
     case 'approval_request':

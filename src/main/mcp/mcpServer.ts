@@ -10,9 +10,15 @@ import type {
   ApprovalRecord,
   AutonomyLevel,
   BackupEntry,
+  BranchIntegrateResult,
+  CaseSearchHit,
+  DatabaseConnectionConfig,
+  DbQueryResult,
   DeliveryTask,
   DeployPlan,
+  DeployPlanRunResult,
   DeployResult,
+  HttpVerifyResult,
   ImpactAnalysisResult,
   IssueDetail,
   IssueHandoffRequest,
@@ -20,15 +26,29 @@ import type {
   IssueItem,
   IssueWorkflowMeta,
   McpRuntimeMetadata,
+  MemoryScope,
   MemorySuggestion,
+  ProjectEnvProfile,
   RepoGitPreflight,
+  ServerConnectionConfig,
   ServiceAsset,
   ServiceInspectResult,
   ServiceRuntimeStatus,
+  TriageVerdict,
   WorkflowPreferences,
+  WorkflowRoleKey,
 } from '../../shared/types';
 import { matchRoleAssignee } from '../../shared/workflowRoles';
-import { commitAndPushSelectedFiles, type SafeCommitPushResult } from '../release-engine/gitService';
+import { matchProjectEnvironments } from '../agent-runtime/prompt';
+import { executeReadOnlyDbQuery, inspectDatabaseSchema } from '../env-tools/dbRunner';
+import { runHttpVerifyProbe } from '../env-tools/httpVerify';
+import {
+  commitAndPushSelectedFiles,
+  inspectGitRepo,
+  integrateWorktreeToTargetBranch,
+  resolveActualBranchName,
+  type SafeCommitPushResult,
+} from '../release-engine/gitService';
 import { analyzeWorkspaceImpact } from '../release-engine/impactAnalyzer';
 import { computeTargetDigest, PolicyGateRuntime } from './policyGate';
 
@@ -99,10 +119,39 @@ export interface AgentiMcpBackend {
   saveMemoryRule?: (params: {
     rule: string;
     category: MemorySuggestion['category'];
+    scope?: MemoryScope;
+    scopeTargetId?: string;
+    scopeLabel?: string;
     reason: string;
     applyImmediately?: boolean;
     taskId?: string;
   }) => { ok: boolean; applied?: boolean; duplicate?: boolean; suggestionId?: string; message: string };
+  onBranchIntegrated?: (info: {
+    taskId?: string;
+    issueKey?: string;
+    result: BranchIntegrateResult;
+  }) => void;
+  runDeployPlan?: (params: {
+    taskId?: string;
+    serviceIds?: string[];
+    skipHealthCheck?: boolean;
+  }) => Promise<DeployPlanRunResult>;
+  onHttpVerified?: (info: {
+    taskId?: string;
+    issueKey?: string;
+    result: HttpVerifyResult;
+  }) => void;
+  searchSimilarCases?: (params: {
+    query: string;
+    service?: string;
+    excludeIssueKey?: string;
+    limit?: number;
+  }) => CaseSearchHit[];
+  submitTriageVerdict?: (params: {
+    taskId: string;
+    verdict: TriageVerdict;
+  }) => Promise<{ ok: boolean; escalated?: boolean; assigned?: boolean; message: string }>;
+  onTaskActivity?: (taskId: string, toolName: string) => void;
   onLog?: (level: 'info' | 'warn' | 'error' | 'success', message: string) => void;
 }
 
@@ -261,6 +310,31 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'workspace_integrate_branch',
+    description:
+      '将当前独立 Worktree 修复分支无冲突合入目标测试基线分支（如 develop/test）并快进推送，或创建 PR/MR（绝不触碰开发者主仓库未提交脏文件；受 PolicyGate 门禁保护；成功后自动解除未合入 Worktree 发版限制）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        strategy: {
+          type: 'string',
+          enum: ['merge-to-base', 'create-pr'],
+          description: '集成策略：merge-to-base（默认，合入测试基线并推送）或 create-pr（推送分支并提 PR）',
+        },
+        targetBranch: {
+          type: 'string',
+          description: '目标基线分支名（留空自动取任务 resolvedBaseBranch/baseBranch，如 develop）',
+        },
+        push: { type: 'boolean', description: '合入后是否推送远端（默认 true）' },
+        cleanupWorktree: { type: 'boolean', description: '合入成功后是否立即安全清理隔离 Worktree（发版前请保持 false）' },
+        prTitle: { type: 'string', description: 'strategy=create-pr 时的 PR 标题（可选）' },
+        prBody: { type: 'string', description: 'strategy=create-pr 时的 PR 描述（可选）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
+        approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
+      },
+    },
+  },
+  {
     name: 'deploy_list_services',
     description: '列出全部已配置服务资产（含技术栈、依赖关系、部署目标类型与当前发布锁忙闲状态）。',
     inputSchema: {
@@ -307,6 +381,24 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['service'],
+    },
+  },
+  {
+    name: 'deploy_run_plan',
+    description:
+      '按 workspace_detect_impact 计算出的拓扑依赖顺序一次性编排多服务构建与发布（例如 公共库 mvn install → 上游服务发版 → 下游服务发版）：整张计划只需 1 次审批，中途任一步失败立刻熔断下游并返回失败日志供自愈。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        serviceIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：限定执行的服务 ID 或名称列表；留空使用当前任务或实时计算的完整拓扑 releasePlan',
+        },
+        skipHealthCheck: { type: 'boolean', description: '是否跳过健康校验（默认 false）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
+        approvalToken: { type: 'string', description: '人工批准整张拓扑发布计划后签发的一次性审批令牌' },
+      },
     },
   },
   {
@@ -399,7 +491,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'agent_save_memory',
     description:
-      '将对话中学到的可复用团队习惯、分工指派偏好、构建/发版注意事项沉淀为 Agent One 记忆（默认生成待确认建议卡；用户明确说“记住/以后都这样”时可传 applyImmediately: true 直接写入）。',
+      '将对话中学到的可复用团队习惯、分工指派偏好、构建/发版注意事项沉淀为 Agent One 分层记忆（支持 global/service/source 作用域；默认生成待确认建议卡，用户明确要求记住时可传 applyImmediately: true 直接写入）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -409,6 +501,12 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
           enum: ['routing', 'deploy', 'code', 'workflow', 'general'],
           description: '记忆分类',
         },
+        scope: {
+          type: 'string',
+          enum: ['global', 'service', 'source'],
+          description: '可选：记忆作用域（global=全局，service=绑定当前/指定服务，source=绑定当前缺陷来源；留空自动推断）',
+        },
+        service: { type: 'string', description: '可选：当 scope=service 时指定服务 ID 或名称' },
         reason: { type: 'string', description: '沉淀原因或来源说明' },
         applyImmediately: {
           type: 'boolean',
@@ -417,6 +515,96 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
       },
       required: ['rule'],
+    },
+  },
+  {
+    name: 'env_db_schema',
+    description:
+      '零明文凭据探查项目环境档案中配置的测试数据库表清单或单表字段结构（由 Agent One 主进程持有加密密码并自动支持 SSH 隧道，底层硬只读）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dbId: { type: 'string', description: '可选：数据库连接 ID 或别名（若当前环境仅配 1 个库可省略）' },
+        table: { type: 'string', description: '可选：查看指定表的列定义与主键索引；留空列出库内表清单' },
+        keyword: { type: 'string', description: '可选：按表名或注释模糊筛选表清单' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
+      },
+    },
+  },
+  {
+    name: 'env_db_query',
+    description:
+      '零明文凭据向测试数据库执行硬只读查询（5 层 SQL/Redis 只读安全守卫：严格仅放行单条 SELECT/WITH/SHOW/DESCRIBE/EXPLAIN，硬拦截一切写/DDL/锁/多语句注入，自动限行 <=200 与 5s 超时）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dbId: { type: 'string', description: '可选：数据库连接 ID 或别名（若当前环境仅配 1 个库可省略）' },
+        query: { type: 'string', description: '必填：单条只读 SQL 语句（或 Redis 只读命令）' },
+        limit: { type: 'number', description: '返回最大行数（默认 50，上限 200）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'env_http_verify',
+    description:
+      '发版后业务级接口自验探针：请求环境档案已注册的测试服务端点（支持 {{ENV.KEY}} 密文 Header 注入与 SSRF 白名单防护），并可在请求前后自动比对远端容器日志增量，断言无新增 Exception/ERROR 堆栈。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        endpointId: { type: 'string', description: '可选：项目环境档案中的服务端点 ID 或名称' },
+        url: { type: 'string', description: '完整测试 URL，或配合 endpointId 使用的相对路径（如 /api/orders?page=1）' },
+        method: { type: 'string', enum: ['GET', 'HEAD', 'POST'], description: 'HTTP 方法（默认 GET；只读模式仅允许 GET/HEAD）' },
+        headers: { type: 'object', description: '可选：自定义请求头（支持 {{ENV.KEY}} 自动注入环境档案中的加密变量）' },
+        body: { type: 'string', description: '可选：POST 请求体字符串' },
+        expectStatus: { type: 'number', description: '期望 HTTP 状态码（默认 200）' },
+        expectBodyContains: { type: 'string', description: '可选：期望响应正文包含的关键子串' },
+        watchService: { type: 'string', description: '可选：发请求前后监控其远端日志是否新增异常的服务 ID 或名称' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
+      },
+    },
+  },
+  {
+    name: 'memory_search_cases',
+    description:
+      '基于本地 BM25 检索历史已解决的相似缺陷案例（支持中文与代码类名/异常名混合检索），返回历史上定位过的改动文件清单与修复摘要。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '报错关键词、异常类名、接口路径或缺陷标题片段' },
+        service: { type: 'string', description: '可选：限定按某个服务 ID 或名称检索' },
+        limit: { type: 'number', description: '返回条数（默认 5，上限 15）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'agent_submit_triage',
+    description:
+      '在只读初诊（analyze-only）完成根因与归属定位后，提交结构化初诊结论卡（归属分工、目标服务、可疑文件、建议下一步动作），供用户在界面一键切入目标服务 Worktree 修复或采纳转派。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confidence: { type: 'string', enum: ['high', 'medium', 'low'], description: '定位置信度' },
+        ownerRole: {
+          type: 'string',
+          enum: ['product', 'frontend', 'backend', 'qa', 'mobile', 'ops', 'design', 'dev', 'other'],
+          description: '归属团队分工',
+        },
+        targetService: { type: 'string', description: '可选：定位到的目标服务资产 ID 或名称' },
+        rootCause: { type: 'string', description: '清晰简明的根因与证据总结' },
+        suspectFiles: { type: 'array', items: { type: 'string' }, description: '定位到的代码文件路径列表' },
+        recommendedNext: {
+          type: 'string',
+          enum: ['escalate-to-fix', 'assign-role', 'wait-human'],
+          description: '建议下一步动作',
+        },
+        proposedComment: { type: 'string', description: '可选：若建议转派，预写清晰中文转派备注' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
+      },
+      required: ['confidence', 'ownerRole', 'rootCause', 'recommendedNext'],
     },
   },
 ];
@@ -545,7 +733,7 @@ export class AgentiMcpServer {
     fs.writeFileSync(tmp, JSON.stringify(metadata, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, this.runtimeFilePath);
 
-    this.backend.onLog?.('success', `本地 MCP Server 已启动: ${metadata.url} (19 tools)`);
+    this.backend.onLog?.('success', `本地 MCP Server 已启动: ${metadata.url} (${AGENTI_MCP_TOOLS.length} tools)`);
     return metadata;
   }
 
@@ -794,12 +982,81 @@ export class AgentiMcpServer {
     return { cfg, taskId, task, autonomyLevel, gates };
   }
 
+  private resolveEnvProfilesForTask(cfg: AppConfig, task?: DeliveryTask): ProjectEnvProfile[] {
+    if (!task) return (cfg.environments || []).filter((e) => e.enabled);
+    const relatedIds = new Set(
+      [task.primaryServiceId, ...(task.relatedServiceIds || [])].filter(Boolean) as string[],
+    );
+    const explicitEnvIds = cfg.services
+      .filter((s) => relatedIds.has(s.id))
+      .flatMap((s) => s.envProfileIds || []);
+    return matchProjectEnvironments(
+      cfg.environments,
+      task.repoPath,
+      task.extraRepoPaths,
+      explicitEnvIds,
+    );
+  }
+
+  private resolveDbForTask(
+    cfg: AppConfig,
+    task: DeliveryTask | undefined,
+    dbRef?: string,
+  ): { db: DatabaseConnectionConfig; sshServer?: ServerConnectionConfig } {
+    const matchedProfiles = this.resolveEnvProfilesForTask(cfg, task);
+    const allProfiles = [
+      ...matchedProfiles,
+      ...(cfg.environments || []).filter((e) => e.enabled && !matchedProfiles.some((m) => m.id === e.id)),
+    ];
+    const allDbs = allProfiles.flatMap((p) => p.databases || []);
+    if (allDbs.length === 0) {
+      throw new Error('当前项目环境档案尚未配置任何数据库连接');
+    }
+
+    const cleanRef = (dbRef || '').trim().toLowerCase();
+    let picked: DatabaseConnectionConfig | undefined;
+    if (cleanRef) {
+      picked = allDbs.find(
+        (d) =>
+          d.id.toLowerCase() === cleanRef ||
+          (d.name || '').trim().toLowerCase() === cleanRef ||
+          (d.database || '').trim().toLowerCase() === cleanRef,
+      );
+      if (!picked) {
+        throw new Error(
+          `未找到数据库连接「${dbRef}」。可用 dbId：${allDbs.map((d) => `${d.id}(${d.name})`).join(', ')}`,
+        );
+      }
+    } else {
+      const scopedDbs = matchedProfiles.flatMap((p) => p.databases || []);
+      if (scopedDbs.length === 1) {
+        picked = scopedDbs[0];
+      } else if (allDbs.length === 1) {
+        picked = allDbs[0];
+      } else {
+        throw new Error(
+          `当前匹配到多个数据库，请显式传入 dbId：${(scopedDbs.length > 0 ? scopedDbs : allDbs)
+            .map((d) => `${d.id}(${d.name || d.database || d.kind})`)
+            .join(', ')}`,
+        );
+      }
+    }
+
+    const sshServer = picked.sshServerId
+      ? cfg.servers.find((s) => s.id === picked!.sshServerId)
+      : undefined;
+    return { db: picked, sshServer };
+  }
+
   private async executeTool(
     name: string,
     args: Record<string, any>,
     reqCtx: { taskId?: string; issueKey?: string },
   ): Promise<{ payload: Record<string, unknown>; isError?: boolean }> {
     const { cfg, taskId, task, autonomyLevel, gates } = this.resolveTaskContext(reqCtx, args);
+    if (task?.id) {
+      this.backend.onTaskActivity?.(task.id, name);
+    }
 
     switch (name) {
       case 'agent_get_context': {
@@ -929,6 +1186,65 @@ export class AgentiMcpServer {
         if (!comment) {
           return { payload: { ok: false, error: '流转备注 comment 不能为空' }, isError: true };
         }
+        const resolution = typeof args.resolution === 'string' && args.resolution.trim() ? args.resolution.trim() : 'fixed';
+        const isCodeFixResolution = resolution.toLowerCase() === 'fixed';
+
+        // Closure Integrity Guard 1: reject resolving as "fixed" while non-baseline uncommitted changes remain in workDir
+        if (isCodeFixResolution && task && task.mode !== 'analyze-only') {
+          const checkDir = task.workDir || task.repoPath;
+          if (checkDir) {
+            const repoSummary = await inspectGitRepo(checkDir).catch(() => null);
+            if (repoSummary?.isGitRepo && repoSummary.dirtyFiles.length > 0) {
+              const baseline = task.baselineDirtyFiles || {};
+              const nonBaselineDirty = repoSummary.dirtyFiles.filter((f) => !(f in baseline));
+              if (nonBaselineDirty.length > 0) {
+                return {
+                  payload: {
+                    ok: false,
+                    status: 'uncommitted_changes',
+                    dirtyFiles: nonBaselineDirty.slice(0, 20),
+                    error: `工作区仍有 ${nonBaselineDirty.length} 个未提交代码改动（${nonBaselineDirty.slice(0, 5).join(', ')}），请先调用 workspace_commit_push 提交（若无需改代码请将 resolution 设为 bydesign/notrepro）。`,
+                  },
+                  isError: true,
+                };
+              }
+            }
+          }
+        }
+
+        // Closure Integrity Guard 2 & 3: unresolved deploy failure & undeployed code changes
+        let hasUnresolvedDeployFailure = false;
+        let hasUndeployedCodeChanges = false;
+        if (isCodeFixResolution && task && task.mode !== 'analyze-only') {
+          const latestDeployByService = new Map<string, string>();
+          for (const dep of task.deployments || []) {
+            if (!latestDeployByService.has(dep.serviceId)) {
+              latestDeployByService.set(dep.serviceId, dep.status);
+            }
+          }
+          for (const st of latestDeployByService.values()) {
+            if (st === 'failed') {
+              hasUnresolvedDeployFailure = true;
+              break;
+            }
+          }
+
+          const hasAnySuccessDeploy = (task.deployments || []).some(
+            (d) => d.action === 'deploy' && d.status === 'success',
+          );
+          const deployableImpacted =
+            (task.impact?.impactedServices || []).some((s) => s.needsDeploy) ||
+            Boolean(
+              task.hasCommittedCode &&
+                task.primaryServiceId &&
+                cfg.services.some(
+                  (s) => s.id === task.primaryServiceId && !s.libraryOnly && Boolean(s.deploy),
+                ),
+            );
+          if (deployableImpacted && !hasAnySuccessDeploy) {
+            hasUndeployedCodeChanges = true;
+          }
+        }
 
         const gate = this.policyGate.checkWriteGate({
           taskId,
@@ -939,15 +1255,17 @@ export class AgentiMcpServer {
           gates,
           approvalToken: typeof args.approvalToken === 'string' ? args.approvalToken : undefined,
           impact: task?.impact,
+          hasUnresolvedDeployFailure,
+          hasUndeployedCodeChanges,
           targetPayloadForDigest: {
             issueKey: issue.key,
             assignedTo,
-            resolution: args.resolution || 'fixed',
+            resolution,
             resolvedBuild: args.resolvedBuild || 'trunk',
           },
           approvalTitle: `确认标记解决缺陷 #${issue.externalId}`,
           approvalPreview: {
-            proposedAction: `resolve #${issue.externalId} (${args.resolution || 'fixed'})`,
+            proposedAction: `resolve #${issue.externalId} (${resolution})`,
             proposedAssignee: assignedTo || '(提单人)',
             proposedComment: comment,
           },
@@ -1093,7 +1411,7 @@ export class AgentiMcpServer {
         const isWorktree =
           typeof args.isWorktree === 'boolean'
             ? args.isWorktree
-            : task?.mode === 'worktree-fix';
+            : task?.mode === 'worktree-fix' && !task?.integratedIntoBranch;
 
         const repoPathOverrides =
           task?.workDir &&
@@ -1102,11 +1420,17 @@ export class AgentiMcpServer {
             ? { [task.repoPath]: task.workDir }
             : undefined;
 
+        const baselineDirtyFilesByRepo =
+          task?.baselineDirtyFiles && Object.keys(task.baselineDirtyFiles).length > 0 && task.repoPath
+            ? { [task.repoPath]: task.baselineDirtyFiles }
+            : undefined;
+
         const impact = await analyzeWorkspaceImpact({
           services: cfg.services,
           scopeServiceIds: scopeIds,
           repoPathOverrides,
-          fallbackBaseRef: task?.baseBranch,
+          baselineDirtyFilesByRepo,
+          fallbackBaseRef: task?.resolvedBaseBranch || task?.baseBranch,
           isUnmergedWorktree: isWorktree,
         });
         if (task) this.backend.updateTaskImpact(task.id, impact);
@@ -1147,6 +1471,11 @@ export class AgentiMcpServer {
           };
         }
 
+        const baselineSet = new Set(Object.keys(task?.baselineDirtyFiles || {}));
+        const hasDirtyUnrelatedFiles =
+          baselineSet.size > 0 &&
+          files.some((f) => baselineSet.has(f.replace(/\\/g, '/').replace(/^\.\//, '')));
+
         const gate = this.policyGate.checkWriteGate({
           taskId,
           tool: 'workspace_commit_push',
@@ -1157,6 +1486,7 @@ export class AgentiMcpServer {
           approvalToken: typeof args.approvalToken === 'string' ? args.approvalToken : undefined,
           impact: task?.impact,
           explicitFiles: files,
+          hasDirtyUnrelatedFiles,
           targetPayloadForDigest: {
             repoPath: path.resolve(repoPath).toLowerCase(),
             files: [...files].sort(),
@@ -1220,6 +1550,108 @@ export class AgentiMcpServer {
         }
       }
 
+      case 'workspace_integrate_branch': {
+        const repoPath = String(task?.repoPath || '').trim();
+        const workDir = String(task?.workDir || task?.repoPath || '').trim();
+        if (!repoPath || !workDir) {
+          return {
+            payload: { ok: false, error: '当前任务未绑定有效代码仓库，无法合入分支' },
+            isError: true,
+          };
+        }
+        if (!isAllowedWorkspaceRepo(workDir, cfg, task)) {
+          return {
+            payload: { ok: false, error: `目录不在 Agent One 工作区白名单内: ${workDir}` },
+            isError: true,
+          };
+        }
+
+        const strategy: 'merge-to-base' | 'create-pr' =
+          args.strategy === 'create-pr' ? 'create-pr' : 'merge-to-base';
+        let targetBranch = String(
+          args.targetBranch || task?.resolvedBaseBranch || task?.baseBranch || '',
+        )
+          .trim()
+          .replace(/^origin\//, '');
+        if (!targetBranch || targetBranch === 'HEAD') {
+          targetBranch = (await resolveActualBranchName(repoPath)) || '';
+        }
+        if (!targetBranch) {
+          return {
+            payload: {
+              ok: false,
+              error: '未能自动解析目标基线分支名，请显式传入 targetBranch（如 develop / test / main）',
+            },
+            isError: true,
+          };
+        }
+        const push = args.push !== false;
+        const cleanupWorktree = Boolean(args.cleanupWorktree);
+
+        const gate = this.policyGate.checkWriteGate({
+          taskId,
+          tool: 'workspace_integrate_branch',
+          globalAllowAutonomous: cfg.policy.allowAutonomousExecution,
+          autonomyLevel,
+          workMode: task?.mode,
+          gates,
+          approvalToken: typeof args.approvalToken === 'string' ? args.approvalToken : undefined,
+          impact: task?.impact,
+          targetPayloadForDigest: {
+            repoPath: path.resolve(repoPath).toLowerCase(),
+            sourceBranch: task?.branchName || '',
+            targetBranch,
+            strategy,
+            push,
+          },
+          approvalTitle:
+            strategy === 'create-pr'
+              ? `确认创建 PR：${task?.branchName || '修复分支'} → ${targetBranch}`
+              : `确认合入测试基线分支：${task?.branchName || '修复分支'} → ${targetBranch}`,
+          approvalPreview: {
+            branch: `${task?.branchName || 'HEAD'} → ${targetBranch}`,
+            proposedAction:
+              strategy === 'create-pr'
+                ? `push & create PR -> ${targetBranch}`
+                : `merge into ${targetBranch}${push ? ' & push origin' : ''}`,
+          },
+        });
+
+        if (gate.evaluation.decision === 'deny') {
+          return { payload: { ok: false, status: 'denied', reason: gate.evaluation.reason }, isError: true };
+        }
+        if (gate.evaluation.decision === 'require_approval' && gate.approval) {
+          this.backend.markTaskWaitingApproval(taskId, gate.approval);
+          return {
+            payload: {
+              ok: false,
+              status: 'waiting_approval',
+              approvalId: gate.approval.id,
+              kind: gate.approval.kind,
+              reason: gate.evaluation.reason,
+              instruction: '分支集成合入已触发审批门禁，请向用户汇总提交内容与目标基线后结束本轮等待批准。',
+            },
+          };
+        }
+
+        const intRes = await integrateWorktreeToTargetBranch({
+          repoPath,
+          workDir,
+          targetBranch,
+          strategy,
+          push,
+          cleanupWorktree,
+          prTitle: typeof args.prTitle === 'string' ? args.prTitle : task ? `fix(#${task.externalId}): ${task.issueTitle}` : undefined,
+          prBody: typeof args.prBody === 'string' ? args.prBody : undefined,
+        });
+        this.backend.onBranchIntegrated?.({
+          taskId: task?.id,
+          issueKey: reqCtx.issueKey || task?.issueKey,
+          result: intRes,
+        });
+        return { payload: { ...intRes }, isError: !intRes.ok };
+      }
+
       case 'deploy_list_services': {
         const stackFilter = typeof args.stack === 'string' ? args.stack.trim().toLowerCase() : '';
         const list = cfg.services
@@ -1261,7 +1693,10 @@ export class AgentiMcpServer {
         const skipBuild = Boolean(args.skipBuild);
         const skipHealthCheck = Boolean(args.skipHealthCheck);
         const installLocally = Boolean(args.installLocally);
-        const isWorktreeBranch = task?.mode === 'worktree-fix';
+        const isWorktreeBranch = task?.mode === 'worktree-fix' && !task?.integratedIntoBranch;
+        const hasDirtyUnrelatedFiles =
+          task?.mode === 'current-branch-fix' &&
+          Boolean(task.baselineDirtyFiles && Object.keys(task.baselineDirtyFiles).length > 0);
 
         const gate = this.policyGate.checkWriteGate({
           taskId,
@@ -1274,6 +1709,7 @@ export class AgentiMcpServer {
           deployRetriesUsed: task?.deployRetries || 0,
           impact: task?.impact,
           isWorktreeBranch,
+          hasDirtyUnrelatedFiles,
           targetPayloadForDigest: {
             serviceId: service.id,
             skipBuild,
@@ -1379,6 +1815,117 @@ export class AgentiMcpServer {
         }
 
         return { payload: { ...deployRes }, isError: false };
+      }
+
+      case 'deploy_run_plan': {
+        if (!this.backend.runDeployPlan) {
+          return { payload: { ok: false, error: '当前运行环境不支持 deploy_run_plan' }, isError: true };
+        }
+        const rawIds: string[] = Array.isArray(args.serviceIds) ? args.serviceIds.map(String) : [];
+        const scopeIds =
+          rawIds.length > 0
+            ? rawIds
+                .map((ref) => cfg.services.find((s) => s.id === ref || s.name === ref)?.id)
+                .filter((id): id is string => Boolean(id))
+            : undefined;
+        const skipHealthCheck = Boolean(args.skipHealthCheck);
+        const isWorktreeBranch = task?.mode === 'worktree-fix' && !task?.integratedIntoBranch;
+        const hasDirtyUnrelatedFiles =
+          task?.mode === 'current-branch-fix' &&
+          Boolean(task.baselineDirtyFiles && Object.keys(task.baselineDirtyFiles).length > 0);
+
+        const repoPathOverrides =
+          task?.workDir &&
+          task.repoPath &&
+          path.resolve(task.workDir).toLowerCase() !== path.resolve(task.repoPath).toLowerCase()
+            ? { [task.repoPath]: task.workDir }
+            : undefined;
+        const baselineDirtyFilesByRepo =
+          task?.baselineDirtyFiles && Object.keys(task.baselineDirtyFiles).length > 0 && task.repoPath
+            ? { [task.repoPath]: task.baselineDirtyFiles }
+            : undefined;
+
+        const impact =
+          !scopeIds && task?.impact && task.impact.releasePlan.length > 0
+            ? task.impact
+            : await analyzeWorkspaceImpact({
+                services: cfg.services,
+                scopeServiceIds: scopeIds,
+                repoPathOverrides,
+                baselineDirtyFilesByRepo,
+                fallbackBaseRef: task?.resolvedBaseBranch || task?.baseBranch,
+                isUnmergedWorktree: isWorktreeBranch,
+              });
+        if (task) this.backend.updateTaskImpact(task.id, impact);
+
+        const activePlanSteps = impact.releasePlan.filter((s) => s.action !== 'skip-docs-only');
+        if (activePlanSteps.length === 0) {
+          return {
+            payload: {
+              ok: true,
+              summary: '当前影响分析无可构建/可发布服务步骤（或仅文档改动），无需执行发布。',
+              steps: [],
+            },
+          };
+        }
+
+        const deployableCount = activePlanSteps.filter((s) => s.action === 'build-and-deploy').length;
+        const planSummaryNames = activePlanSteps.map(
+          (s) => `${s.order}. ${s.serviceName}${s.action === 'local-install' ? ' [本地安装]' : ' [构建发版]'}`,
+        );
+
+        const gate = this.policyGate.checkWriteGate({
+          taskId,
+          tool: 'deploy_run_plan',
+          globalAllowAutonomous: cfg.policy.allowAutonomousExecution,
+          autonomyLevel,
+          workMode: task?.mode,
+          gates,
+          approvalToken: typeof args.approvalToken === 'string' ? args.approvalToken : undefined,
+          deployRetriesUsed: task?.deployRetries || 0,
+          impact,
+          targetServiceCount: Math.max(deployableCount, activePlanSteps.length > 1 ? 2 : 1),
+          isWorktreeBranch,
+          hasDirtyUnrelatedFiles,
+          targetPayloadForDigest: {
+            planSteps: activePlanSteps.map((s) => ({ serviceId: s.serviceId, action: s.action })),
+            skipHealthCheck,
+          },
+          approvalTitle: `确认按拓扑顺序执行发布计划（共 ${activePlanSteps.length} 步）`,
+          approvalPreview: {
+            services: planSummaryNames,
+            branch: task?.integratedIntoBranch || task?.branchName,
+            proposedAction: `deploy_run_plan: ${planSummaryNames.join(' → ')}`,
+          },
+        });
+
+        if (gate.evaluation.decision === 'deny') {
+          return { payload: { ok: false, status: 'denied', reason: gate.evaluation.reason }, isError: true };
+        }
+        if (gate.evaluation.decision === 'require_approval' && gate.approval) {
+          this.backend.markTaskWaitingApproval(taskId, gate.approval);
+          return {
+            payload: {
+              ok: false,
+              status: 'waiting_approval',
+              approvalId: gate.approval.id,
+              kind: gate.approval.kind,
+              reason: gate.evaluation.reason,
+              plan: activePlanSteps,
+              instruction: '整张多服务拓扑发布计划已生成单次审批卡，请汇总计划清单并结束本轮，用户批准一次后将自动按序跑完全程。',
+            },
+          };
+        }
+
+        const planRes = await this.backend.runDeployPlan({
+          taskId: task?.id,
+          serviceIds: activePlanSteps.map((s) => s.serviceId),
+          skipHealthCheck,
+        });
+        if (!planRes.ok && task) {
+          this.backend.incrementTaskDeployRetries(task.id);
+        }
+        return { payload: { ...planRes }, isError: !planRes.ok };
       }
 
       case 'deploy_status': {
@@ -1510,13 +2057,198 @@ export class AgentiMcpServer {
         if (!this.backend.saveMemoryRule) {
           return { payload: { ok: false, error: '当前运行环境不支持写入 Agent 记忆' }, isError: true };
         }
+
+        // Resolve or auto-infer memory scope (global / service / source)
+        let scope: MemoryScope = 'global';
+        let scopeTargetId: string | undefined;
+        let scopeLabel: string | undefined;
+        const explicitScope = typeof args.scope === 'string' ? args.scope.trim() : '';
+        const explicitSvcRef = typeof args.service === 'string' ? args.service.trim() : '';
+
+        if (explicitScope === 'service' || explicitSvcRef) {
+          const svc = explicitSvcRef
+            ? cfg.services.find(
+                (s) =>
+                  s.id.toLowerCase() === explicitSvcRef.toLowerCase() ||
+                  s.name.toLowerCase() === explicitSvcRef.toLowerCase(),
+              )
+            : task?.primaryServiceId
+              ? cfg.services.find((s) => s.id === task.primaryServiceId)
+              : undefined;
+          if (svc) {
+            scope = 'service';
+            scopeTargetId = svc.id;
+            scopeLabel = `服务:${svc.displayName || svc.name}`;
+          }
+        } else if (explicitScope === 'source') {
+          if (task?.sourceId && !task.issueKey.startsWith('chat:')) {
+            scope = 'source';
+            scopeTargetId = task.sourceId;
+            scopeLabel = `来源:${task.sourceName}`;
+          }
+        } else if (!explicitScope) {
+          if ((category === 'code' || category === 'deploy') && task?.primaryServiceId) {
+            const svc = cfg.services.find((s) => s.id === task.primaryServiceId);
+            if (svc) {
+              scope = 'service';
+              scopeTargetId = svc.id;
+              scopeLabel = `服务:${svc.displayName || svc.name}`;
+            }
+          } else if ((category === 'routing' || category === 'workflow') && task?.sourceId && !task.issueKey.startsWith('chat:')) {
+            scope = 'source';
+            scopeTargetId = task.sourceId;
+            scopeLabel = `来源:${task.sourceName}`;
+          }
+        }
+
         const res = this.backend.saveMemoryRule({
           rule,
           category,
+          scope,
+          scopeTargetId,
+          scopeLabel,
           reason,
           applyImmediately,
           taskId: task?.id || (taskId !== 'external-mcp-client' ? taskId : undefined),
         });
+        return { payload: res, isError: !res.ok };
+      }
+
+      case 'env_db_schema': {
+        const { db, sshServer } = this.resolveDbForTask(
+          cfg,
+          task,
+          typeof args.dbId === 'string' ? args.dbId : undefined,
+        );
+        const res = await inspectDatabaseSchema({
+          db,
+          table: typeof args.table === 'string' ? args.table : undefined,
+          keyword: typeof args.keyword === 'string' ? args.keyword : undefined,
+          sshServer,
+        });
+        this.backend.onLog?.(
+          res.ok ? 'info' : 'warn',
+          `[env_db_schema] ${db.name || db.id}: ${res.ok ? `返回 ${res.rowCount} 条结构记录 (${res.durationMs}ms)` : res.error}`,
+        );
+        return { payload: { ...res }, isError: !res.ok };
+      }
+
+      case 'env_db_query': {
+        const query = String(args.query || '').trim();
+        if (!query) {
+          return { payload: { ok: false, error: 'env_db_query 需要提供只读 SQL 或 Redis 查询语句 (query)' }, isError: true };
+        }
+        const { db, sshServer } = this.resolveDbForTask(
+          cfg,
+          task,
+          typeof args.dbId === 'string' ? args.dbId : undefined,
+        );
+        const res: DbQueryResult = await executeReadOnlyDbQuery({
+          db,
+          query,
+          limit: typeof args.limit === 'number' ? args.limit : undefined,
+          sshServer,
+        });
+        this.backend.onLog?.(
+          res.ok ? 'info' : 'warn',
+          `[env_db_query] ${db.name || db.id}: ${res.ok ? `返回 ${res.rowCount} 行 (${res.durationMs}ms)` : res.error}`,
+        );
+        return { payload: { ...res }, isError: !res.ok };
+      }
+
+      case 'env_http_verify': {
+        const method = String(args.method || 'GET').trim().toUpperCase();
+        if ((autonomyLevel === 'analyze-only' || task?.mode === 'analyze-only') && method !== 'GET' && method !== 'HEAD') {
+          return {
+            payload: {
+              ok: false,
+              error: `当前任务处于只读模式 (analyze-only)，env_http_verify 仅允许 GET/HEAD，拒绝 ${method}`,
+            },
+            isError: true,
+          };
+        }
+        const envProfiles = this.resolveEnvProfilesForTask(cfg, task);
+        const watchSvc =
+          typeof args.watchService === 'string' && args.watchService.trim()
+            ? this.resolveService(args.watchService)
+            : undefined;
+        const result = await runHttpVerifyProbe({
+          config: cfg,
+          envProfiles,
+          endpointId: typeof args.endpointId === 'string' ? args.endpointId : undefined,
+          url: typeof args.url === 'string' ? args.url : undefined,
+          method,
+          headers: args.headers && typeof args.headers === 'object' ? args.headers : undefined,
+          body: typeof args.body === 'string' ? args.body : undefined,
+          expectStatus: typeof args.expectStatus === 'number' ? args.expectStatus : undefined,
+          expectBodyContains: typeof args.expectBodyContains === 'string' ? args.expectBodyContains : undefined,
+          watchService: watchSvc,
+          fetchServiceLogs: watchSvc
+            ? (svc, lines) => this.backend.fetchServiceLogs(svc, lines)
+            : undefined,
+        });
+        this.backend.onHttpVerified?.({
+          taskId: task?.id,
+          issueKey: reqCtx.issueKey || task?.issueKey,
+          result,
+        });
+        return { payload: { ...result }, isError: !result.ok };
+      }
+
+      case 'memory_search_cases': {
+        const query = String(args.query || '').trim();
+        if (!query) {
+          return { payload: { ok: false, error: 'memory_search_cases 需要提供搜索关键词 (query)' }, isError: true };
+        }
+        const hits = this.backend.searchSimilarCases
+          ? this.backend.searchSimilarCases({
+              query,
+              service: typeof args.service === 'string' ? args.service : undefined,
+              excludeIssueKey: task?.issueKey,
+              limit: typeof args.limit === 'number' ? args.limit : 5,
+            })
+          : [];
+        return { payload: { ok: true, count: hits.length, hits } };
+      }
+
+      case 'agent_submit_triage': {
+        if (!task) {
+          return { payload: { ok: false, error: 'agent_submit_triage 需要绑定有效的 taskId' }, isError: true };
+        }
+        if (!this.backend.submitTriageVerdict) {
+          return { payload: { ok: false, error: '当前运行环境不支持提交初诊结论' }, isError: true };
+        }
+        const targetRef = typeof args.targetService === 'string' ? args.targetService.trim() : '';
+        const matchedSvc = targetRef
+          ? cfg.services.find(
+              (s) =>
+                s.id.toLowerCase() === targetRef.toLowerCase() ||
+                s.name.toLowerCase() === targetRef.toLowerCase(),
+            )
+          : undefined;
+        const verdict: TriageVerdict = {
+          confidence:
+            args.confidence === 'high' || args.confidence === 'medium' || args.confidence === 'low'
+              ? args.confidence
+              : 'medium',
+          ownerRole: (args.ownerRole || 'backend') as WorkflowRoleKey,
+          targetServiceId: matchedSvc?.id,
+          targetServiceName: matchedSvc?.displayName || matchedSvc?.name || (targetRef || undefined),
+          rootCause: String(args.rootCause || '').trim(),
+          suspectFiles: Array.isArray(args.suspectFiles) ? args.suspectFiles.map(String).slice(0, 15) : undefined,
+          recommendedNext:
+            args.recommendedNext === 'escalate-to-fix' ||
+            args.recommendedNext === 'assign-role' ||
+            args.recommendedNext === 'wait-human'
+              ? args.recommendedNext
+              : 'wait-human',
+          proposedComment: typeof args.proposedComment === 'string' ? args.proposedComment.trim() : undefined,
+          submittedAt: new Date().toISOString(),
+        };
+        if (!verdict.rootCause) {
+          return { payload: { ok: false, error: 'rootCause 不能为空' }, isError: true };
+        }
+        const res = await this.backend.submitTriageVerdict({ taskId: task.id, verdict });
         return { payload: res, isError: !res.ok };
       }
 

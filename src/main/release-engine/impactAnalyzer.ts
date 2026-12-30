@@ -311,6 +311,8 @@ export interface AnalyzeImpactParams {
   changedFilesByRepo?: Record<string, string[]>;
   /** Optional mapping from configured service repoPath -> active task worktree directory */
   repoPathOverrides?: Record<string, string>;
+  /** Optional pre-existing dirty files baseline (by repoPath) captured before task start */
+  baselineDirtyFilesByRepo?: Record<string, Record<string, string>>;
   /** Optional base branch ref (e.g. main/develop) to detect branch commits on worktree or post-push branches */
   fallbackBaseRef?: string;
   /** Flag when caller is running in an unmerged worktree branch */
@@ -396,11 +398,34 @@ export async function analyzeWorkspaceImpact(
   const directImpact = new Map<string, string[]>();
   const allChangedFiles: string[] = [];
 
+  const baselineByRepoKey = new Map<string, Set<string>>();
+  if (params.baselineDirtyFilesByRepo) {
+    for (const [rp, fpMap] of Object.entries(params.baselineDirtyFilesByRepo)) {
+      if (!rp?.trim() || !fpMap) continue;
+      const keys = Object.keys(fpMap).map((f) => f.replace(/\\/g, '/').trim()).filter(Boolean);
+      if (keys.length > 0) {
+        const normKey = normalizePathKey(rp);
+        baselineByRepoKey.set(normKey, new Set(keys));
+        const mapped = overrideMap.get(normKey);
+        if (mapped) baselineByRepoKey.set(normalizePathKey(mapped), new Set(keys));
+      }
+    }
+  }
+
+  let dirtyUnrelatedFiles = false;
   for (const svc of effectiveServices) {
     if (scopedIds && !scopedIds.has(svc.id)) continue;
     const rp = (svc.build.repoPath || '').trim();
     if (!rp) continue;
-    const files = repoToFiles.get(normalizePathKey(rp)) || [];
+    const normRp = normalizePathKey(rp);
+    const baselineSet = baselineByRepoKey.get(normRp);
+    const rawFiles = repoToFiles.get(normRp) || [];
+    if (baselineSet && baselineSet.size > 0) {
+      // If pre-existing dirty non-doc files sit in the build workspace of an impacted/scoped repo, flag dirty_unrelated_files
+      const hasUnrelated = rawFiles.some((f) => baselineSet.has(f) && !isDocsOrCommentsOnlyFile(f));
+      if (hasUnrelated) dirtyUnrelatedFiles = true;
+    }
+    const files = rawFiles;
     if (files.length === 0) continue;
 
     const subMod = (svc.build.subModule || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
@@ -511,6 +536,7 @@ export async function analyzeWorkspaceImpact(
     changedFiles: allChangedFiles,
     deployableServiceCount: deployableCount,
     sharedLibraryChanged,
+    dirtyUnrelatedFiles,
     isUnmergedWorktree: params.isUnmergedWorktree,
     hasCycle: topo.hasCycle,
   });

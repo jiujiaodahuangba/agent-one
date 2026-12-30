@@ -1,17 +1,23 @@
 import path from 'node:path';
+import { selectScopedMemoriesForTask } from '../../shared/agentMetrics';
 import { formatAutonomyLabel, formatModeShortLabel, formatStackLabel } from '../../shared/formatters';
 import type {
   ApprovalKind,
   AutonomyLevel,
+  CaseSearchHit,
   DispatchMode,
+  IssueActivity,
+  IssueAttachment,
   IssueDetail,
   IssueHandoffRequest,
   IssueItem,
   IssueUserOption,
+  MemoryEntry,
   ProjectEnvProfile,
   RoleAssigneeEntry,
   SafetyGates,
   ServiceAsset,
+  TriageVerdict,
 } from '../../shared/types';
 
 function normalizeRepoForMatch(p: string): string {
@@ -58,7 +64,10 @@ export function matchProjectEnvironments(
   return result;
 }
 
-function formatEnvironmentProfiles(profiles: ProjectEnvProfile[]): string[] {
+function formatEnvironmentProfiles(
+  profiles: ProjectEnvProfile[],
+  exposeRawDbCredentials = false,
+): string[] {
   if (!profiles || profiles.length === 0) return [];
   const lines: string[] = ['', '## 项目环境与数据库参考'];
   for (const p of profiles) {
@@ -66,18 +75,25 @@ function formatEnvironmentProfiles(profiles: ProjectEnvProfile[]): string[] {
     lines.push('', `### ${p.name}${scope}`);
 
     if (p.databases && p.databases.length > 0) {
-      lines.push('**数据库连接：**');
+      lines.push(
+        exposeRawDbCredentials
+          ? '**数据库连接：**'
+          : '**数据库连接（凭据已加密隔离，请调用内置只读 MCP 工具 `env_db_schema` / `env_db_query` 并传入 `dbId` 排查，无需账号密码）：**',
+      );
       for (const db of p.databases) {
-        const parts: string[] = [];
+        const parts: string[] = [`dbId: \`${db.id}\``];
         if (db.host?.trim()) {
           parts.push(db.port?.trim() ? `${db.host.trim()}:${db.port.trim()}` : db.host.trim());
         }
         if (db.database?.trim()) parts.push(`库名/DB: ${db.database.trim()}`);
-        if (db.username?.trim()) parts.push(`用户: ${db.username.trim()}`);
-        if (db.password) parts.push(`密码: ${db.password}`);
-        if (db.connectionUrl?.trim()) parts.push(`连接串: ${db.connectionUrl.trim()}`);
-        const detail = parts.length > 0 ? parts.join(' | ') : '（未填连接参数）';
-        const roTag = db.readOnly !== false ? ' [⚠️ 只读：仅允许查询，严禁写/删数据]' : '';
+        if (db.sshServerId) parts.push('通过 SSH 隧道直连');
+        if (exposeRawDbCredentials) {
+          if (db.username?.trim()) parts.push(`用户: ${db.username.trim()}`);
+          if (db.password) parts.push(`密码: ${db.password}`);
+          if (db.connectionUrl?.trim()) parts.push(`连接串: ${db.connectionUrl.trim()}`);
+        }
+        const detail = parts.join(' | ');
+        const roTag = db.readOnly !== false ? ' [硬只读受控]' : '';
         lines.push(`- **${db.name || db.kind}** (${db.kind}): ${detail}${roTag}`);
         if (db.notes?.trim()) lines.push(`  - 说明：${db.notes.trim()}`);
       }
@@ -85,23 +101,67 @@ function formatEnvironmentProfiles(profiles: ProjectEnvProfile[]): string[] {
 
     const validServices = (p.services || []).filter((s) => s.name?.trim() || s.url?.trim());
     if (validServices.length > 0) {
-      lines.push('**服务与接口环境：**');
+      lines.push('**服务与接口环境（可用 `env_http_verify` 传 `endpointId` 做发版后业务自验）：**');
       for (const s of validServices) {
         const note = s.notes?.trim() ? `（${s.notes.trim()}）` : '';
-        lines.push(`- ${s.name?.trim() || '服务'}: ${s.url?.trim() || '-'}${note}`);
+        lines.push(`- **${s.name?.trim() || '服务'}** (\`endpointId=${s.id}\`): ${s.url?.trim() || '-'}${note}`);
       }
     }
 
     const validVars = (p.envVars || []).filter((v) => v.key?.trim());
     if (validVars.length > 0) {
-      lines.push('**环境变量：**');
+      lines.push('**环境变量（敏感变量已脱敏，在 `env_http_verify` headers 中可用 `{{ENV.KEY}}` 引用）：**');
       for (const v of validVars) {
-        lines.push(`- \`${v.key.trim()}=${v.value ?? ''}\``);
+        const displayVal = v.secret && !exposeRawDbCredentials ? '****** (encrypted)' : (v.value ?? '');
+        lines.push(`- \`${v.key.trim()}=${displayVal}\``);
       }
     }
 
     if (p.commands?.trim()) lines.push('**常用命令：**', '```', p.commands.trim(), '```');
     if (p.notes?.trim()) lines.push(`**环境说明：** ${p.notes.trim()}`);
+  }
+  return lines;
+}
+
+function formatScopedMemorySection(params: {
+  memoryEntries?: MemoryEntry[];
+  agentMemory?: string;
+  sourceId?: string;
+  serviceIds?: string[];
+  repoPaths?: string[];
+}): string[] {
+  const picked = selectScopedMemoriesForTask({
+    entries: params.memoryEntries,
+    legacyGlobalMemory: params.agentMemory,
+    sourceId: params.sourceId,
+    serviceIds: params.serviceIds,
+    repoPaths: params.repoPaths,
+  });
+  if (picked.globalLines.length === 0 && picked.scopedLines.length === 0) return [];
+  const lines: string[] = ['', '## Agent 记忆与团队习惯（已按当前项目/服务精准筛选，务必遵守）'];
+  for (const item of picked.scopedLines) {
+    lines.push(`- [${item.scopeLabel}] ${item.rule}`);
+  }
+  for (const rule of picked.globalLines) {
+    lines.push(`- ${rule}`);
+  }
+  return lines;
+}
+
+function formatSimilarCasesSection(similarCases?: CaseSearchHit[]): string[] {
+  if (!similarCases || similarCases.length === 0) return [];
+  const lines: string[] = [
+    '',
+    '## 历史相似已解案例参考（仅供定位借鉴，更多可用 `memory_search_cases` 主动检索）',
+  ];
+  for (const hit of similarCases.slice(0, 3)) {
+    const svcTag = hit.serviceName ? `[${hit.serviceName}] ` : '';
+    const filesTag =
+      hit.changedFiles.length > 0
+        ? ` | 当时改动：${hit.changedFiles.slice(0, 4).map((f) => `\`${f}\``).join(', ')}`
+        : '';
+    lines.push(`- **#${hit.externalId}** ${svcTag}${hit.issueTitle}${filesTag}`);
+    if (hit.summary) lines.push(`  - 修复摘要：${hit.summary.slice(0, 200)}`);
   }
   return lines;
 }
@@ -114,20 +174,24 @@ export interface BuildDeliveryPromptParams {
   gates: SafetyGates;
   templateContent: string;
   services?: ServiceAsset[];
+  repoPath?: string;
   extraDirs?: string[];
   envProfiles?: ProjectEnvProfile[];
+  exposeRawDbCredentials?: boolean;
   handoffDefaults?: {
     resolve?: IssueUserOption;
     assign?: IssueUserOption;
     roleAssignees?: RoleAssigneeEntry[];
   };
   agentMemory?: string;
+  memoryEntries?: MemoryEntry[];
+  similarCases?: CaseSearchHit[];
   extraPrompt?: string;
 }
 
 /**
  * Build the MCP-first prompt for Agenti delivery tasks.
- * Never embeds raw issue-tracker credentials by default; directs the agent to Agenti's local MCP tools.
+ * Never embeds raw issue-tracker or database credentials by default; directs the agent to Agent One's local MCP tools.
  */
 export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
   const {
@@ -138,10 +202,14 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
     gates,
     templateContent,
     services = [],
+    repoPath,
     extraDirs = [],
     envProfiles = [],
+    exposeRawDbCredentials = false,
     handoffDefaults,
     agentMemory,
+    memoryEntries,
+    similarCases,
     extraPrompt,
   } = params;
 
@@ -153,8 +221,8 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
     `- Task ID: \`${taskId}\` | Issue Key: \`${issue.key}\``,
     `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`)`,
     `- 闭环策略级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
-    `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'} | 按分工转派=${gates.allowAutoAssignByRole ? '允许' : '需审批'}`,
-    `- **内置本地 MCP 工具**：可直接使用 \`agent_get_context\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_logs\` / \`issue_resolve\` / \`issue_assign\` / \`agent_request_approval\` / \`agent_save_memory\`。调用上述工具时请一并传入 \`taskId: "${taskId}"\` 确保状态卡片与审批精准绑定当前线程（若工具返回 \`waiting_approval\`，请立即汇总进展并结束本轮等待人工审批恢复；若在对话中被用户纠正偏好或发现可复用的项目构建/分工规律，可调用 \`agent_save_memory\` 沉淀记忆）。`,
+    `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'} | 发版前校验=${gates.requireDeployBeforeAutoResolve !== false ? '开启' : '关闭'} | 按分工转派=${gates.allowAutoAssignByRole ? '允许' : '需审批'}`,
+    `- **内置本地 MCP 工具**：可直接使用 \`agent_get_context\` / \`memory_search_cases\` / \`env_db_schema\` / \`env_db_query\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`workspace_integrate_branch\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_run_plan\` / \`deploy_logs\` / \`env_http_verify\` / \`issue_resolve\` / \`issue_assign\` / \`agent_request_approval\` / \`agent_submit_triage\` / \`agent_save_memory\`。调用上述工具时请一并传入 \`taskId: "${taskId}"\` 确保状态卡片与审批精准绑定当前线程（若工具返回 \`waiting_approval\`，请立即汇总进展并结束本轮等待人工审批恢复；若在对话中被用户纠正偏好或发现可复用的项目构建/分工规律，可调用 \`agent_save_memory\` 沉淀记忆）。`,
     '',
     '## 缺陷 / 任务详情',
     `- 来源: ${issue.sourceName} (${issue.sourceKind})`,
@@ -221,14 +289,22 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
     }
   }
 
-  if (agentMemory?.trim()) {
-    lines.push('', '## Agent 记忆与团队习惯（用户自然语言偏好）', agentMemory.trim());
-  }
+  lines.push(
+    ...formatScopedMemorySection({
+      memoryEntries,
+      agentMemory,
+      sourceId: issue.sourceId,
+      serviceIds: services.map((s) => s.id),
+      repoPaths: [repoPath || '', ...extraDirs],
+    }),
+  );
+
+  lines.push(...formatSimilarCasesSection(similarCases));
 
   lines.push('', '## 执行规范', templateContent.trim());
 
   if (envProfiles.length > 0) {
-    lines.push(...formatEnvironmentProfiles(envProfiles));
+    lines.push(...formatEnvironmentProfiles(envProfiles, exposeRawDbCredentials));
   }
 
   if (extraPrompt?.trim()) {
@@ -246,9 +322,12 @@ export interface BuildFreeformPromptParams {
   gates: SafetyGates;
   services?: ServiceAsset[];
   openIssues?: IssueItem[];
+  repoPath?: string;
   extraDirs?: string[];
   envProfiles?: ProjectEnvProfile[];
+  exposeRawDbCredentials?: boolean;
   agentMemory?: string;
+  memoryEntries?: MemoryEntry[];
 }
 
 /**
@@ -264,9 +343,12 @@ export function buildFreeformAgentPrompt(params: BuildFreeformPromptParams): str
     gates,
     services = [],
     openIssues = [],
+    repoPath,
     extraDirs = [],
     envProfiles = [],
+    exposeRawDbCredentials = false,
     agentMemory,
+    memoryEntries,
   } = params;
 
   const headline = userPrompt.trim().split(/\r?\n/)[0].slice(0, 88) || 'Agent One 对话任务';
@@ -280,7 +362,7 @@ export function buildFreeformAgentPrompt(params: BuildFreeformPromptParams): str
     `- Task ID: \`${taskId}\``,
     `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`) | 放权级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
     `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'}`,
-    `- 你可以直接调用内置 Agent One MCP 工具完成全链路操作：\`issue_list\` / \`issue_detail\` / \`issue_resolve\` / \`issue_assign\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_inspect\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_status\` / \`deploy_logs\` / \`deploy_rollback\` / \`agent_request_approval\` / \`agent_save_memory\`。调用时请传入 \`taskId: "${taskId}"\`。若工具返回 \`waiting_approval\`，请汇总当前方案并结束本轮等待用户审批恢复；若用户表达了长期工作偏好，可调用 \`agent_save_memory\` 沉淀记忆。`,
+    `- 你可以直接调用内置 Agent One MCP 工具完成全链路操作：\`issue_list\` / \`issue_detail\` / \`issue_resolve\` / \`issue_assign\` / \`memory_search_cases\` / \`env_db_schema\` / \`env_db_query\` / \`env_http_verify\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`workspace_integrate_branch\` / \`deploy_inspect\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_run_plan\` / \`deploy_status\` / \`deploy_logs\` / \`deploy_rollback\` / \`agent_request_approval\` / \`agent_submit_triage\` / \`agent_save_memory\`。调用时请传入 \`taskId: "${taskId}"\`。若工具返回 \`waiting_approval\`，请汇总当前方案并结束本轮等待用户审批恢复；若用户表达了长期工作偏好，可调用 \`agent_save_memory\` 沉淀记忆。`,
   ];
 
   if (services.length > 0) {
@@ -294,7 +376,7 @@ export function buildFreeformAgentPrompt(params: BuildFreeformPromptParams): str
   }
 
   if (openIssues.length > 0) {
-    lines.push('', `## 当前活跃待办缺陷摘要（共 ${openIssues.length} 条，展示前 ${Math.min(12, openIssues.length)} 条；可用 issue_list / issue_get_detail 查全量）`);
+    lines.push('', `## 当前活跃待办缺陷摘要（共 ${openIssues.length} 条，展示前 ${Math.min(12, openIssues.length)} 条；可用 issue_list / issue_detail 查全量）`);
     for (const item of openIssues.slice(0, 12)) {
       lines.push(`- \`${item.key}\` (#${item.externalId}) [${item.sourceName}] ${item.title} (${item.status} · ${item.assignee || '-'})`);
     }
@@ -306,14 +388,85 @@ export function buildFreeformAgentPrompt(params: BuildFreeformPromptParams): str
     for (const dir of cleanExtraDirs.slice(0, 12)) lines.push(`- \`${dir}\``);
   }
 
-  if (agentMemory?.trim()) {
-    lines.push('', '## Agent 记忆与团队习惯（务必遵守）', agentMemory.trim());
-  }
+  lines.push(
+    ...formatScopedMemorySection({
+      memoryEntries,
+      agentMemory,
+      serviceIds: services.map((s) => s.id),
+      repoPaths: [repoPath || '', ...extraDirs],
+    }),
+  );
 
   if (envProfiles.length > 0) {
-    lines.push(...formatEnvironmentProfiles(envProfiles));
+    lines.push(...formatEnvironmentProfiles(envProfiles, exposeRawDbCredentials));
   }
 
+  return lines.join('\n');
+}
+
+export function buildReopenFollowUpPrompt(params: {
+  taskId: string;
+  issue: IssueDetail;
+  fromStatus: string;
+  toStatus: string;
+  deltaActivities: IssueActivity[];
+  newAttachments: IssueAttachment[];
+  previousSummary?: string;
+}): string {
+  const lines: string[] = [
+    `⚠️ **缺陷 #${params.issue.externalId}（${params.issue.title}）复测未通过并已重新激活**（状态变化：\`${params.fromStatus}\` → \`${params.toStatus}\`），请基于原线程上下文继续排查并修复：`,
+    '',
+    `- Task ID: \`${params.taskId}\` | Issue Key: \`${params.issue.key}\``,
+  ];
+  if (params.previousSummary?.trim()) {
+    lines.push(`- 上一轮处理摘要：${params.previousSummary.trim().slice(0, 300)}`);
+  }
+  if (params.deltaActivities.length > 0) {
+    lines.push('', '## 测试复测打回与最新动态');
+    for (const act of params.deltaActivities.slice(-8)) {
+      const changes = act.changes && act.changes.length > 0 ? ` [${act.changes.join('；')}]` : '';
+      lines.push(`- ${act.date ? `${act.date} ` : ''}${act.summary}${changes}`);
+      if (act.comment) lines.push(`  - 打回备注：${act.comment}`);
+    }
+  }
+  const localNew = params.newAttachments.filter((a) => a.localPath);
+  if (localNew.length > 0) {
+    lines.push('', '## 新增打回截图与附件（已下载到本地，请务必读图分析）');
+    for (const att of localNew) {
+      lines.push(`- ${att.isImage ? '[截图]' : '[附件]'} ${att.title}: \`${att.localPath}\``);
+    }
+  }
+  lines.push(
+    '',
+    '## 本轮续修要求',
+    '1. 重点对照测试同学的最新打回备注与新增截图，核查上次修复遗漏的边界条件或未同步发布的关联服务；',
+    '2. 完成二次修复与本地单测验证后，通过 `workspace_commit_push` → `workspace_integrate_branch`（若在 Worktree）→ `deploy_run` / `deploy_run_plan` 重新发布并通过 `env_http_verify` 自验；',
+    '3. 验证通过后再次调用 `issue_resolve` 写明本次针对打回原因的补充修复点与复测指引。',
+  );
+  return lines.join('\n');
+}
+
+export function buildTriageEscalationPrompt(params: {
+  taskId: string;
+  issueKey: string;
+  externalId: string;
+  verdict?: TriageVerdict;
+  targetServiceName?: string;
+}): string {
+  const lines: string[] = [
+    `已将当前缺陷 #${params.externalId} 从「只读初诊」正式升档为 **隔离 Worktree 修复模式**${params.targetServiceName ? `（目标服务：${params.targetServiceName}）` : ''}，请立即落实修复与交付闭环：`,
+    `- Task ID: \`${params.taskId}\` | Issue Key: \`${params.issueKey}\``,
+  ];
+  if (params.verdict) {
+    lines.push(`- 初诊定位结论：${params.verdict.rootCause}`);
+    if (params.verdict.suspectFiles && params.verdict.suspectFiles.length > 0) {
+      lines.push(`- 初诊锁定文件：${params.verdict.suspectFiles.map((f) => `\`${f}\``).join(', ')}`);
+    }
+  }
+  lines.push(
+    '',
+    '请按以下闭环执行：最小侵入修改代码并运行单测 → `workspace_detect_impact` → `workspace_commit_push` → `workspace_integrate_branch` → `deploy_run` / `deploy_run_plan` → `env_http_verify`（若已配接口端点）→ `issue_resolve`。遇到门禁审批时汇总进展结束本轮等待确认。',
+  );
   return lines.join('\n');
 }
 

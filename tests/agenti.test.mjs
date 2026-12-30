@@ -30,6 +30,10 @@ const timelineMod = await import('../dist-electron/shared/issueTimeline.js');
 const approvalOptsMod = await import('../dist-electron/shared/approvalOptions.js');
 const dispatchQueueMod = await import('../dist-electron/main/dispatchQueue.js');
 const cliMod = await import('../dist-electron/main/agent-runtime/cli.js');
+const sqlGuardMod = await import('../dist-electron/main/env-tools/sqlGuard.js');
+const httpVerifyMod = await import('../dist-electron/main/env-tools/httpVerify.js');
+const caseSearchMod = await import('../dist-electron/shared/caseSearch.js');
+const metricsMod = await import('../dist-electron/shared/agentMetrics.js');
 
 const {
   DEFAULT_SAFETY_GATES,
@@ -39,19 +43,32 @@ const {
 const { analyzeWorkspaceImpact, buildServiceDependencyGraph } = impactMod.default || impactMod;
 const { ReleaseQueue } = queueMod.default || queueMod;
 const { ReleaseEngine } = engineMod.default || engineMod;
-const { commitAndPushSelectedFiles } = gitMod.default || gitMod;
+const {
+  commitAndPushSelectedFiles,
+  integrateWorktreeToTargetBranch,
+  safeRemoveGitWorktree,
+} = gitMod.default || gitMod;
 const { migrateLegacyConfigs } = migratorMod.default || migratorMod;
 const { PolicyGateRuntime } = gateMod.default || gateMod;
 const { AgentiMcpServer, AGENTI_MCP_TOOLS } = mcpMod.default || mcpMod;
 const { createDefaultPromptTemplates, DEFAULT_PROMPT_TEMPLATE_ID, FULL_AUTO_MCP_TEMPLATE } =
   promptMod.default || promptMod;
-const { buildFreeformAgentPrompt, buildApprovalResumeMessage } = runtimePromptMod.default || runtimePromptMod;
+const {
+  buildDeliveryPrompt,
+  buildFreeformAgentPrompt,
+  buildApprovalResumeMessage,
+} = runtimePromptMod.default || runtimePromptMod;
 const { discoverWorkspaceServices, candidateToServiceAsset } = scannerMod.default || scannerMod;
 const { triageIncomingIssue } = triageMod.default || triageMod;
 const { extractErrorHighlightFromLogs, extractMemoryCandidatesFromText, appendRuleToAgentMemory } =
   memoryMod.default || memoryMod;
 const { verifyOrAutoRegisterAgentMcp } = mcpRegMod.default || mcpRegMod;
 const { captureRepoDirtyBaseline, getRepoDiffSummary } = runnerMod.default || runnerMod;
+const { validateReadOnlySql, validateReadOnlyRedisCommand, clampRowLimit } =
+  sqlGuardMod.default || sqlGuardMod;
+const { runHttpVerifyProbe, isUrlAllowedForVerify } = httpVerifyMod.default || httpVerifyMod;
+const { searchSimilarHistoricalCases } = caseSearchMod.default || caseSearchMod;
+const { selectScopedMemoriesForTask, computeAgentDeliveryMetrics } = metricsMod.default || metricsMod;
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `agenti-test-${prefix}-`));
@@ -1007,8 +1024,8 @@ test('End-to-end AgentiMcpServer + agenti-mcp.mjs stdio bridge: auth, 20 tools, 
     assert.equal(initResp.result.serverInfo.name, 'agenti');
 
     const listResp = await client.request('tools/list');
-    assert.equal(listResp.result.tools.length, 20);
-    assert.equal(AGENTI_MCP_TOOLS.length, 20);
+    assert.equal(listResp.result.tools.length, 27);
+    assert.equal(AGENTI_MCP_TOOLS.length, 27);
 
     // Context read must never leak secrets
     const ctxResp = await client.request('tools/call', { name: 'agent_get_context', arguments: {} });
@@ -2061,4 +2078,480 @@ test('shouldIgnoreStaleT3Idle prevents premature completed flip after send and m
   );
   assert.equal(updated.messages.find((m) => m.text === '已定位')?.meta?.agentName, 'T3 Code');
   assert.ok(updated.messages.some((m) => m.text === '已完成修复并发布'));
+});
+
+// ============================================================================
+// 15. Read-Only SQL & Redis Security Guard (5-Layer Defense)
+// ============================================================================
+test('sqlGuard allows safe read-only queries and blocks injections, CTE writes, comments, locks, and Redis writes', () => {
+  assert.equal(validateReadOnlySql("SELECT id, name FROM orders WHERE note = 'DROP TABLE users; DELETE' LIMIT 10;").ok, true);
+  assert.equal(validateReadOnlySql('WITH recent AS (SELECT id FROM t_order WHERE status = 1) SELECT * FROM recent').ok, true);
+  assert.equal(validateReadOnlySql('EXPLAIN SELECT * FROM users WHERE id = 1').ok, true);
+  assert.equal(validateReadOnlySql('SHOW TABLES').ok, true);
+  assert.equal(validateReadOnlySql('DESCRIBE orders').ok, true);
+
+  assert.equal(validateReadOnlySql('DELETE FROM users WHERE id = 1').ok, false);
+  assert.equal(validateReadOnlySql('UPDATE users SET role = 1').ok, false);
+  assert.equal(validateReadOnlySql('SELECT 1; DROP TABLE users').ok, false);
+  assert.equal(validateReadOnlySql('SELECT 1 /*!50000 ; DELETE FROM users */').ok, false);
+  assert.equal(validateReadOnlySql('WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d').ok, false);
+  assert.equal(validateReadOnlySql("SELECT * FROM users INTO OUTFILE '/tmp/x'").ok, false);
+  assert.equal(validateReadOnlySql('SELECT * FROM orders WHERE id = 1 FOR UPDATE').ok, false);
+  assert.equal(validateReadOnlySql('SELECT SLEEP(10)').ok, false);
+  assert.equal(validateReadOnlySql('SELECT pg_sleep(5)').ok, false);
+
+  assert.equal(clampRowLimit(undefined), 50);
+  assert.equal(clampRowLimit(9999), 200);
+  assert.equal(clampRowLimit(12), 12);
+
+  assert.equal(validateReadOnlyRedisCommand('GET user:1001').ok, true);
+  assert.equal(validateReadOnlyRedisCommand('HGETALL session:abc').ok, true);
+  assert.equal(validateReadOnlyRedisCommand('SET user:1001 hacked').ok, false);
+  assert.equal(validateReadOnlyRedisCommand('KEYS *').ok, false);
+  assert.equal(validateReadOnlyRedisCommand('FLUSHALL').ok, false);
+  assert.equal(validateReadOnlyRedisCommand('GET k1; DEL k1').ok, false);
+});
+
+// ============================================================================
+// 16. Worktree Integration (Zero Dirty Primary Pollution, Conflict Abort, Safe GC)
+// ============================================================================
+test('integrateWorktreeToTargetBranch merges cleanly even with dirty primary repo, detects conflicts, and safeRemoveGitWorktree protects dirty worktrees', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const root = makeTempDir('wt-integrate');
+  const remoteDir = path.join(root, 'remote.git');
+  const repoDir = path.join(root, 'app-repo');
+  const wtDir = path.join(root, '.agenti-worktrees', 'app-repo-fix-issue-99');
+
+  try {
+    fs.mkdirSync(remoteDir, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+    execFileSync('git', ['init', '--bare', remoteDir]);
+    execFileSync('git', ['init', '-b', 'develop', repoDir]);
+    execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@agent-one.local']);
+    execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Agent One Test']);
+    fs.writeFileSync(path.join(repoDir, 'app.txt'), 'v1\n', 'utf8');
+    execFileSync('git', ['-C', repoDir, 'add', 'app.txt']);
+    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init']);
+    execFileSync('git', ['-C', repoDir, 'remote', 'add', 'origin', remoteDir]);
+    execFileSync('git', ['-C', repoDir, 'push', '-u', 'origin', 'develop']);
+
+    fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+    execFileSync('git', ['-C', repoDir, 'worktree', 'add', '-B', 'fix/issue-99', wtDir, 'develop']);
+
+    // Developer has uncommitted edits in primary repoDir on develop
+    fs.writeFileSync(path.join(repoDir, 'dev-wip.txt'), 'do not clobber me\n', 'utf8');
+
+    // Agent commits fix in worktree
+    fs.writeFileSync(path.join(wtDir, 'fix.txt'), 'bug fixed\n', 'utf8');
+    execFileSync('git', ['-C', wtDir, 'add', 'fix.txt']);
+    execFileSync('git', ['-C', wtDir, 'commit', '-m', 'fix: issue 99']);
+
+    const merged = await integrateWorktreeToTargetBranch({
+      repoPath: repoDir,
+      workDir: wtDir,
+      targetBranch: 'develop',
+      strategy: 'merge-to-base',
+      push: true,
+    });
+    assert.equal(merged.ok, true, merged.summary);
+    assert.equal(merged.pushed, true);
+    assert.equal(merged.targetBranch, 'develop');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'dev-wip.txt'), 'utf8'), 'do not clobber me\n');
+    const remoteFiles = execFileSync('git', ['--git-dir', remoteDir, 'ls-tree', '-r', '--name-only', 'develop'], {
+      encoding: 'utf8',
+    });
+    assert.ok(remoteFiles.includes('fix.txt'));
+
+    // Conflict scenario on second worktree
+    const wtConflict = path.join(root, '.agenti-worktrees', 'app-repo-fix-conflict');
+    execFileSync('git', ['-C', repoDir, 'worktree', 'add', '-B', 'fix/conflict', wtConflict, 'HEAD~0']);
+    // Advance origin/develop via wtDir editing app.txt
+    fs.writeFileSync(path.join(wtDir, 'app.txt'), 'develop-side\n', 'utf8');
+    execFileSync('git', ['-C', wtDir, 'add', 'app.txt']);
+    execFileSync('git', ['-C', wtDir, 'commit', '-m', 'develop edit']);
+    const merged2 = await integrateWorktreeToTargetBranch({
+      repoPath: repoDir,
+      workDir: wtDir,
+      targetBranch: 'develop',
+      strategy: 'merge-to-base',
+      push: true,
+    });
+    assert.equal(merged2.ok, true);
+
+    // Now edit app.txt differently in wtConflict -> must abort cleanly with conflictFiles
+    fs.writeFileSync(path.join(wtConflict, 'app.txt'), 'conflict-side\n', 'utf8');
+    execFileSync('git', ['-C', wtConflict, 'add', 'app.txt']);
+    execFileSync('git', ['-C', wtConflict, 'commit', '-m', 'conflicting edit']);
+    const conflictRes = await integrateWorktreeToTargetBranch({
+      repoPath: repoDir,
+      workDir: wtConflict,
+      targetBranch: 'develop',
+      strategy: 'merge-to-base',
+      push: true,
+    });
+    assert.equal(conflictRes.ok, false);
+    assert.ok(Array.isArray(conflictRes.conflictFiles) && conflictRes.conflictFiles.includes('app.txt'));
+
+    // Dirty worktree cannot be removed without force
+    fs.writeFileSync(path.join(wtDir, 'unsaved.tmp'), 'dirty', 'utf8');
+    const refusedRm = await safeRemoveGitWorktree(repoDir, wtDir, { integratedIntoBranch: 'develop' });
+    assert.equal(refusedRm.ok, false);
+
+    // Clean worktree removes cleanly
+    fs.unlinkSync(path.join(wtDir, 'unsaved.tmp'));
+    const cleanRm = await safeRemoveGitWorktree(repoDir, wtDir, { integratedIntoBranch: 'develop' });
+    assert.equal(cleanRm.ok, true, cleanRm.message);
+    assert.equal(fs.existsSync(wtDir), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 17. Closure Integrity Guards, Dirty Deploy Guard, Plan Approval & External Close Expiry
+// ============================================================================
+test('PolicyGate v0.2 blocks hallucinated full-auto resolve on failed/undeployed builds, blocks dirty current-branch deploy, and expires pending approvals cleanly', () => {
+  const gate = new PolicyGateRuntime({ ttlMs: 60_000 });
+
+  const resFailedDep = evaluatePolicyGate({
+    tool: 'issue_resolve',
+    globalAllowAutonomous: true,
+    autonomyLevel: 'full-auto',
+    workMode: 'current-branch-fix',
+    gates: DEFAULT_SAFETY_GATES,
+    hasValidApprovalToken: false,
+    hasUnresolvedDeployFailure: true,
+  });
+  assert.equal(resFailedDep.decision, 'require_approval');
+  assert.ok(resFailedDep.riskSignals.includes('unresolved_deploy_failure'));
+
+  const resUndeployed = evaluatePolicyGate({
+    tool: 'issue_resolve',
+    globalAllowAutonomous: true,
+    autonomyLevel: 'full-auto',
+    workMode: 'current-branch-fix',
+    gates: DEFAULT_SAFETY_GATES,
+    hasValidApprovalToken: false,
+    hasUndeployedCodeChanges: true,
+  });
+  assert.equal(resUndeployed.decision, 'require_approval');
+  assert.ok(resUndeployed.riskSignals.includes('undeployed_code_changes'));
+
+  const resDirtyDeploy = evaluatePolicyGate({
+    tool: 'deploy_run',
+    globalAllowAutonomous: true,
+    autonomyLevel: 'full-auto',
+    workMode: 'current-branch-fix',
+    gates: DEFAULT_SAFETY_GATES,
+    hasValidApprovalToken: false,
+    hasDirtyUnrelatedFiles: true,
+  });
+  assert.equal(resDirtyDeploy.decision, 'require_approval');
+  assert.ok(resDirtyDeploy.riskSignals.includes('dirty_unrelated_files'));
+
+  const planCheck1 = gate.checkWriteGate({
+    taskId: 't-plan',
+    tool: 'deploy_run_plan',
+    globalAllowAutonomous: true,
+    autonomyLevel: 'full-auto',
+    workMode: 'current-branch-fix',
+    gates: DEFAULT_SAFETY_GATES,
+    targetServiceCount: 3,
+    targetPayloadForDigest: { planSteps: ['common', 'svc-a', 'svc-b'] },
+    approvalTitle: '拓扑发布 3 步',
+    approvalPreview: { services: ['common', 'svc-a', 'svc-b'] },
+  });
+  assert.equal(planCheck1.evaluation.decision, 'require_approval');
+  assert.equal(planCheck1.approval.kind, 'multi-service-deploy');
+
+  const approved = gate.approve(planCheck1.approval.id);
+  assert.equal(approved.ok, true);
+  assert.ok(approved.token);
+
+  const planCheck2 = gate.checkWriteGate({
+    taskId: 't-plan',
+    tool: 'deploy_run_plan',
+    globalAllowAutonomous: true,
+    autonomyLevel: 'full-auto',
+    workMode: 'current-branch-fix',
+    gates: DEFAULT_SAFETY_GATES,
+    approvalToken: approved.token,
+    targetServiceCount: 3,
+    targetPayloadForDigest: { planSteps: ['common', 'svc-a', 'svc-b'] },
+    approvalTitle: '拓扑发布 3 步',
+    approvalPreview: { services: ['common', 'svc-a', 'svc-b'] },
+  });
+  assert.equal(planCheck2.evaluation.decision, 'allow');
+
+  const pending = gate.createApprovalRequest({
+    taskId: 't-ext-close',
+    kind: 'deploy',
+    title: '发版确认',
+    reason: 'wait',
+    targetDigest: 'd1',
+    preview: {},
+  });
+  const expired = gate.expireApprovalsForTask('t-ext-close', '远端已关闭');
+  assert.equal(expired.length, 1);
+  assert.equal(gate.getApproval(pending.id).status, 'expired');
+});
+
+// ============================================================================
+// 18. Post-Deploy HTTP Verify Probe (SSRF Allowlist, Secret Header Interpolation, Log Delta)
+// ============================================================================
+test('runHttpVerifyProbe enforces SSRF allowlist, interpolates secret env headers, and detects new error log lines', async () => {
+  const http = await import('node:http');
+  let receivedAuth = '';
+  let logPhase = 0;
+
+  const srv = http.createServer((req, res) => {
+    receivedAuth = String(req.headers.authorization || '');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, data: 'order-ok' }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const port = srv.address().port;
+
+  try {
+    const mockConfig = {
+      servers: [],
+      services: [],
+      environments: [
+        {
+          id: 'env-1',
+          name: 'Test Env',
+          enabled: true,
+          repoPath: '',
+          databases: [],
+          services: [{ id: 'ep-gw', name: 'Test Gateway', url: `http://127.0.0.1:${port}` }],
+          envVars: [{ id: 'v1', key: 'API_TOKEN', value: 'secret-token-xyz', secret: true }],
+        },
+      ],
+    };
+
+    assert.equal(isUrlAllowedForVerify('http://169.254.169.254/latest/meta-data/', mockConfig, mockConfig.environments).ok, false);
+    assert.equal(isUrlAllowedForVerify('https://unlisted-evil.example.com/api', mockConfig, mockConfig.environments).ok, false);
+
+    const cleanRes = await runHttpVerifyProbe({
+      config: mockConfig,
+      envProfiles: mockConfig.environments,
+      endpointId: 'ep-gw',
+      url: '/api/orders',
+      headers: { Authorization: 'Bearer {{ENV.API_TOKEN}}' },
+      expectStatus: 200,
+      expectBodyContains: 'order-ok',
+      watchService: { id: 'svc-1', name: 'order-api' },
+      fetchServiceLogs: async () => {
+        logPhase += 1;
+        return logPhase === 1 ? 'INFO startup complete' : 'INFO startup complete\nINFO GET /api/orders 200';
+      },
+    });
+    assert.equal(cleanRes.ok, true);
+    assert.equal(receivedAuth, 'Bearer secret-token-xyz');
+    assert.equal(cleanRes.logDeltaClean, true);
+
+    logPhase = 0;
+    const errLogRes = await runHttpVerifyProbe({
+      config: mockConfig,
+      envProfiles: mockConfig.environments,
+      endpointId: 'ep-gw',
+      url: '/api/orders',
+      expectStatus: 200,
+      watchService: { id: 'svc-1', name: 'order-api' },
+      fetchServiceLogs: async () => {
+        logPhase += 1;
+        return logPhase === 1
+          ? 'INFO startup complete'
+          : 'INFO startup complete\nERROR java.lang.NullPointerException: orderId is null';
+      },
+    });
+    assert.equal(errLogRes.ok, false);
+    assert.equal(errLogRes.logDeltaClean, false);
+    assert.ok(errLogRes.newErrorLines.includes('NullPointerException'));
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
+// ============================================================================
+// 19. Scoped Memory Isolation, Zero-Plaintext DB Prompt, BM25 Case Search & Metrics
+// ============================================================================
+test('Scoped memory isolates services, delivery prompt redacts DB passwords by default, BM25 ranks similar historical cases, and telemetry metrics compute accurately', () => {
+  const entries = [
+    { id: 'm1', rule: '全局：修复后必须写明复测步骤', category: 'workflow', scope: 'global', enabled: true, createdAt: '', updatedAt: '' },
+    { id: 'm2', rule: 'order-api 使用 del_flag=0 软删除', category: 'code', scope: 'service', scopeTargetId: 'svc-order', scopeLabel: '服务:order-api', enabled: true, createdAt: '', updatedAt: '' },
+    { id: 'm3', rule: 'admin-web 需先 pnpm lint', category: 'code', scope: 'service', scopeTargetId: 'svc-web', scopeLabel: '服务:admin-web', enabled: true, createdAt: '', updatedAt: '' },
+  ];
+  const forOrder = selectScopedMemoriesForTask({ entries, serviceIds: ['svc-order'] });
+  assert.equal(forOrder.globalLines.length, 1);
+  assert.equal(forOrder.scopedLines.length, 1);
+  assert.ok(forOrder.scopedLines[0].rule.includes('del_flag=0'));
+
+  const promptText = buildDeliveryPrompt({
+    taskId: 'task-1',
+    issue: {
+      key: 'z:101',
+      externalId: '101',
+      sourceId: 'z',
+      sourceName: 'Zentao',
+      sourceKind: 'zentao',
+      projectName: 'Demo',
+      title: '订单导出报错',
+      status: 'active',
+      priority: '1',
+      assignee: 'dev',
+      openedDate: '2026-12-30',
+      webUrl: '',
+      descriptionText: '点击导出报错',
+      attachments: [],
+    },
+    mode: 'worktree-fix',
+    autonomyLevel: 'full-auto',
+    gates: DEFAULT_SAFETY_GATES,
+    templateContent: FULL_AUTO_MCP_TEMPLATE,
+    memoryEntries: entries,
+    services: [{ id: 'svc-order', name: 'order-api', enabled: true, stack: 'maven', build: { stack: 'maven', repoPath: '/tmp/order' } }],
+    envProfiles: [
+      {
+        id: 'env-1',
+        name: 'Test DB',
+        enabled: true,
+        repoPath: '',
+        databases: [
+          {
+            id: 'db-main',
+            name: '订单只读库',
+            kind: 'mysql',
+            host: '127.0.0.1',
+            port: '3306',
+            database: 'orders',
+            username: 'ro_user',
+            password: 'SUPER_SECRET_DB_PASSWORD',
+            readOnly: true,
+          },
+        ],
+        services: [],
+        envVars: [{ id: 'ev1', key: 'API_SECRET', value: 'TOP_SECRET_TOKEN_999', secret: true }],
+      },
+    ],
+  });
+  assert.equal(promptText.includes('SUPER_SECRET_DB_PASSWORD'), false);
+  assert.equal(promptText.includes('TOP_SECRET_TOKEN_999'), false);
+  assert.ok(promptText.includes('env_db_query'));
+  assert.ok(promptText.includes('del_flag=0'));
+  assert.equal(promptText.includes('pnpm lint'), false);
+
+  const hits = searchSimilarHistoricalCases({
+    query: '订单导出 OrderExportService NullPointerException',
+    tasks: [
+      {
+        id: 't-old-1',
+        issueKey: 'z:55',
+        externalId: '55',
+        issueTitle: '订单列表导出 Excel 报空指针异常',
+        primaryServiceId: 'svc-order',
+        status: 'completed',
+        summary: 'OrderExportService 处理空客户名时触发 NullPointerException，已补充判空',
+        messages: [],
+        updatedAt: '2026-12-20T00:00:00Z',
+        createdAt: '2026-12-20T00:00:00Z',
+      },
+      {
+        id: 't-old-2',
+        issueKey: 'z:66',
+        externalId: '66',
+        issueTitle: '登录页按钮样式对齐偏差',
+        primaryServiceId: 'svc-web',
+        status: 'completed',
+        summary: '调整 LoginButton CSS 边距',
+        messages: [],
+        updatedAt: '2026-12-21T00:00:00Z',
+        createdAt: '2026-12-21T00:00:00Z',
+      },
+    ],
+    issueEvents: {
+      'z:55': [
+        {
+          id: 'e1',
+          issueKey: 'z:55',
+          kind: 'commit_push',
+          status: 'success',
+          title: '提交',
+          createdAt: '2026-12-20T00:00:00Z',
+          meta: { files: ['src/main/java/OrderExportService.java'] },
+        },
+      ],
+    },
+    services: [{ id: 'svc-order', name: 'order-api' }],
+    minScore: 0.5,
+  });
+  assert.ok(hits.length >= 1);
+  assert.equal(hits[0].externalId, '55');
+  assert.deepEqual(hits[0].changedFiles, ['src/main/java/OrderExportService.java']);
+
+  const metrics = computeAgentDeliveryMetrics({
+    tasks: [
+      { id: '1', status: 'completed', totalDurationMs: 60_000 },
+      { id: '2', status: 'completed', totalDurationMs: 120_000 },
+      { id: '3', status: 'failed', totalDurationMs: 30_000 },
+    ],
+    approvals: [{ id: 'a1' }, { id: 'a2' }],
+    recentDeployments: [
+      { id: 'd1', action: 'deploy', status: 'success' },
+      { id: 'd2', action: 'deploy', status: 'success' },
+      { id: 'd3', action: 'deploy', status: 'failed' },
+    ],
+    issueEvents: {
+      'z:1': [{ kind: 'resolve', status: 'success' }],
+      'z:2': [{ kind: 'resolve', status: 'success' }, { kind: 'reopened', status: 'warn' }],
+    },
+  });
+  assert.equal(metrics.totalTasks, 3);
+  assert.equal(metrics.completedTasks, 2);
+  assert.equal(metrics.firstPassRate, 50);
+  assert.equal(metrics.deploySuccessRate, 67);
+  assert.equal(metrics.avgDurationMs, 70_000);
+  assert.equal(metrics.approvalInterceptions, 2);
+
+  // Stage 1 detail enrichment triage matches service mentioned in full detail description
+  const enrichedDecision = triageIncomingIssue(
+    {
+      key: 'z:202',
+      externalId: '202',
+      sourceId: 'z',
+      sourceName: 'Zentao',
+      sourceKind: 'zentao',
+      projectName: 'Demo',
+      title: '导出失败',
+      status: 'active',
+      priority: '1',
+      assignee: 'dev',
+      openedDate: '2026-12-30',
+      webUrl: '',
+    },
+    {
+      rules: [],
+      services: [
+        {
+          id: 'svc-order',
+          name: 'order-api',
+          enabled: true,
+          stack: 'maven',
+          build: { stack: 'maven', repoPath: '/tmp/order' },
+          matchKeywords: ['OrderExportService'],
+        },
+      ],
+      policy: { allowAutonomousExecution: true, defaultAutonomyLevel: 'approve-before-release', gates: DEFAULT_SAFETY_GATES },
+      autonomy: { autoTriageNewIssues: true },
+      dispatch: { defaultMode: 'worktree-fix', defaultRepoPath: '/tmp/fallback' },
+    },
+    {
+      descriptionText: '调用 OrderExportService 导出时抛出异常',
+      attachments: [{ title: 'error.png', isImage: true }],
+      activities: [],
+    },
+  );
+  assert.equal(enrichedDecision.shouldDispatch, true);
+  assert.equal(enrichedDecision.matchedService?.id, 'svc-order');
+  assert.equal(enrichedDecision.workMode, 'worktree-fix');
 });

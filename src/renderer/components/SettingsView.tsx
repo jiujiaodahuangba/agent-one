@@ -228,6 +228,60 @@ export function SettingsView({
               />
               <span className="settings-inline-unit">个</span>
             </label>
+            <span className="settings-inline-sep" />
+            <label className="settings-inline-item" title="单轮执行最大挂钟时长，0 表示不限">
+              <span>单轮超时</span>
+              <input
+                className="input input-sm"
+                type="number"
+                min={0}
+                max={240}
+                value={draft.dispatch.taskTimeoutMinutes ?? 30}
+                onChange={(e) =>
+                  mutate((c) => ({
+                    ...c,
+                    dispatch: { ...c.dispatch, taskTimeoutMinutes: Math.max(0, Number(e.target.value) || 0) },
+                  }))
+                }
+              />
+              <span className="settings-inline-unit">分</span>
+            </label>
+            <span className="settings-inline-sep" />
+            <label className="settings-inline-item" title="无输出与无 MCP 活动时的静默熔断时长，0 表示不限">
+              <span>静默熔断</span>
+              <input
+                className="input input-sm"
+                type="number"
+                min={0}
+                max={120}
+                value={draft.dispatch.idleTimeoutMinutes ?? 12}
+                onChange={(e) =>
+                  mutate((c) => ({
+                    ...c,
+                    dispatch: { ...c.dispatch, idleTimeoutMinutes: Math.max(0, Number(e.target.value) || 0) },
+                  }))
+                }
+              />
+              <span className="settings-inline-unit">分</span>
+            </label>
+            <span className="settings-inline-sep" />
+            <label className="settings-inline-item" title="已完结且干净的隔离 Worktree 自动回收时间，0 表示不自动清理">
+              <span>Worktree 回收</span>
+              <input
+                className="input input-sm"
+                type="number"
+                min={0}
+                max={720}
+                value={draft.dispatch.worktreeRetentionHours ?? 72}
+                onChange={(e) =>
+                  mutate((c) => ({
+                    ...c,
+                    dispatch: { ...c.dispatch, worktreeRetentionHours: Math.max(0, Number(e.target.value) || 0) },
+                  }))
+                }
+              />
+              <span className="settings-inline-unit">时</span>
+            </label>
           </div>
         </div>
 

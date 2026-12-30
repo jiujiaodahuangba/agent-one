@@ -14,6 +14,7 @@ export const DEFAULT_SAFETY_GATES: SafetyGates = {
   multiServiceMode: 'require-approval',
   allowAutoAssignByRole: true,
   allowAutoResolve: true,
+  requireDeployBeforeAutoResolve: true,
   onDeployFailure: 'return-logs-to-agent',
   maxDeployRetriesPerTask: 2,
   blockUnmergedWorktreeDeploy: true,
@@ -103,7 +104,9 @@ export function detectRiskSignals(params: {
 
 export type GatedWriteTool =
   | 'workspace_commit_push'
+  | 'workspace_integrate_branch'
   | 'deploy_run'
+  | 'deploy_run_plan'
   | 'deploy_rollback'
   | 'issue_resolve'
   | 'issue_assign';
@@ -127,15 +130,23 @@ export interface PolicyEvaluationInput {
   isWorktreeBranch?: boolean;
   /** True when issue_assign is invoked via --role / role auto-routing */
   isRoleBasedAssign?: boolean;
+  /** True when workspace_commit_push / current-branch deploy detects unrelated pre-existing dirty files */
+  hasDirtyUnrelatedFiles?: boolean;
+  /** True when latest deployment for any deployed service in this task ended in failed state */
+  hasUnresolvedDeployFailure?: boolean;
+  /** True when task committed code for a deployable service without any successful deployment yet */
+  hasUndeployedCodeChanges?: boolean;
 }
 
 function mapToolToApprovalKind(
   tool: GatedWriteTool,
   multiServiceOrSharedLib: boolean,
 ): ApprovalKind {
-  if (tool === 'workspace_commit_push') return 'git-push';
+  if (tool === 'workspace_commit_push' || tool === 'workspace_integrate_branch') return 'git-push';
   if (tool === 'deploy_rollback') return 'rollback';
-  if (tool === 'deploy_run') return multiServiceOrSharedLib ? 'multi-service-deploy' : 'deploy';
+  if (tool === 'deploy_run' || tool === 'deploy_run_plan') {
+    return multiServiceOrSharedLib ? 'multi-service-deploy' : 'deploy';
+  }
   return 'handoff';
 }
 
@@ -172,7 +183,13 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
     targetServiceCount,
     isWorktreeBranch = false,
     isRoleBasedAssign = false,
+    hasDirtyUnrelatedFiles = false,
+    hasUnresolvedDeployFailure = false,
+    hasUndeployedCodeChanges = false,
   } = input;
+
+  const isDeployTool = tool === 'deploy_run' || tool === 'deploy_run_plan';
+  const isGitWriteTool = tool === 'workspace_commit_push' || tool === 'workspace_integrate_branch';
 
   // Merge risk signals from impact analysis and explicit files
   const combinedSignals = new Set<RiskSignal>(impact?.riskSignals || []);
@@ -186,11 +203,20 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
   if (deployableCount >= 2) {
     combinedSignals.add('multi_service_impact');
   }
-  if (isWorktreeBranch && tool === 'deploy_run') {
+  if (isWorktreeBranch && isDeployTool) {
     combinedSignals.add('unmerged_worktree_branch');
   }
   if (impact?.hasCycle) {
     combinedSignals.add('dependency_cycle');
+  }
+  if (hasDirtyUnrelatedFiles) {
+    combinedSignals.add('dirty_unrelated_files');
+  }
+  if (hasUnresolvedDeployFailure) {
+    combinedSignals.add('unresolved_deploy_failure');
+  }
+  if (hasUndeployedCodeChanges) {
+    combinedSignals.add('undeployed_code_changes');
   }
   const riskSignals = Array.from(combinedSignals);
   const approvalKind = mapToolToApprovalKind(
@@ -210,13 +236,13 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
   }
 
   // 2. Hard safety circuit breakers (apply even before checking autonomy level)
-  if (tool === 'deploy_run') {
+  if (isDeployTool) {
     if (gates.blockUnmergedWorktreeDeploy && isWorktreeBranch) {
       if (!hasValidApprovalToken) {
         return {
           decision: 'require_approval',
           approvalKind,
-          reason: '当前处于未合并的独立 Worktree 分支，策略禁止直接发布测试服务，需人工审批确认。',
+          reason: '当前处于未合入基线的独立 Worktree 分支，请先调用 workspace_integrate_branch 合入测试基线分支，或经人工审批确认后发布。',
           riskSignals,
         };
       }
@@ -234,6 +260,29 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
         decision: 'require_approval',
         approvalKind,
         reason: `当前任务自动发版重试次数已达上限（${maxRetries} 次），需人工介入确认后再继续发布。`,
+        riskSignals,
+      };
+    }
+  }
+
+  // 2b. Closure integrity guards for issue_resolve (prevent hallucinated auto-close)
+  if (tool === 'issue_resolve' && !hasValidApprovalToken) {
+    if (combinedSignals.has('unresolved_deploy_failure')) {
+      return {
+        decision: 'require_approval',
+        approvalKind: 'handoff',
+        reason: '检测到本任务最近一次服务发布处于失败状态，禁止自动标记缺陷已解决，请先修复并重新发布成功或经人工确认。',
+        riskSignals,
+      };
+    }
+    if (
+      gates.requireDeployBeforeAutoResolve !== false &&
+      combinedSignals.has('undeployed_code_changes')
+    ) {
+      return {
+        decision: 'require_approval',
+        approvalKind: 'handoff',
+        reason: '已提交可部署服务的代码改动但尚未成功发布至测试环境，请先执行发版验证或由人工确认直接标记解决。',
         riskSignals,
       };
     }
@@ -280,13 +329,13 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
     return {
       decision: 'require_approval',
       approvalKind,
-      reason: '当前策略为「修完待审 (approve-before-push)」，提交推送、发布与缺陷流转均需先由人工确认。',
+      reason: '当前策略为「修完待审 (approve-before-push)」，提交推送、合入分支、发布与缺陷流转均需先由人工确认。',
       riskSignals,
     };
   }
 
   if (autonomyLevel === 'approve-before-release') {
-    if (tool === 'deploy_run') {
+    if (isDeployTool) {
       return {
         decision: 'require_approval',
         approvalKind,
@@ -294,7 +343,7 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
         riskSignals,
       };
     }
-    if (tool === 'workspace_commit_push') {
+    if (isGitWriteTool) {
       if (
         gates.requireApprovalOnSqlOrConfig &&
         (combinedSignals.has('sql_or_ddl_changed') || combinedSignals.has('config_or_env_changed'))
@@ -302,11 +351,19 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
         return {
           decision: 'require_approval',
           approvalKind,
-          reason: '检测到 SQL/DDL 或敏感配置文件改动，触发安全门禁，需人工确认后再推送。',
+          reason: '检测到 SQL/DDL 或敏感配置文件改动，触发安全门禁，需人工确认后再推送/合入。',
           riskSignals,
         };
       }
-      return { decision: 'allow', reason: '符合 approve-before-release 策略，放行提交推送。', riskSignals };
+      if (combinedSignals.has('dirty_unrelated_files')) {
+        return {
+          decision: 'require_approval',
+          approvalKind,
+          reason: '工作区检测到与本缺陷无关的既有脏文件，需人工确认提交/合入清单。',
+          riskSignals,
+        };
+      }
+      return { decision: 'allow', reason: '符合 approve-before-release 策略，放行代码提交与分支集成。', riskSignals };
     }
     if (tool === 'issue_resolve' && !gates.allowAutoResolve) {
       return {
@@ -330,7 +387,7 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
   // 7. full-auto with fine-grained safety gates
   if (
     gates.requireApprovalOnSqlOrConfig &&
-    (tool === 'workspace_commit_push' || tool === 'deploy_run') &&
+    (isGitWriteTool || isDeployTool) &&
     (combinedSignals.has('sql_or_ddl_changed') || combinedSignals.has('config_or_env_changed'))
   ) {
     return {
@@ -342,7 +399,7 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
   }
 
   if (
-    tool === 'deploy_run' &&
+    isDeployTool &&
     gates.multiServiceMode === 'require-approval' &&
     (combinedSignals.has('multi_service_impact') || combinedSignals.has('shared_library_changed'))
   ) {
@@ -354,11 +411,13 @@ export function evaluatePolicyGate(input: PolicyEvaluationInput): PolicyEvaluati
     };
   }
 
-  if (tool === 'workspace_commit_push' && combinedSignals.has('dirty_unrelated_files')) {
+  if ((isGitWriteTool || isDeployTool) && combinedSignals.has('dirty_unrelated_files')) {
     return {
       decision: 'require_approval',
-      approvalKind: 'git-push',
-      reason: '工作区检测到与本缺陷无关的脏文件改动，需人工确认提交文件清单。',
+      approvalKind: isDeployTool ? approvalKind : 'git-push',
+      reason: isDeployTool
+        ? '当前工作区存在与本缺陷无关的未提交脏文件（可能被一并打包进测试产物），需人工确认后再发布。'
+        : '工作区检测到与本缺陷无关的脏文件改动，需人工确认提交文件清单。',
       riskSignals,
     };
   }

@@ -20,6 +20,8 @@ import type {
   IssueUserOption,
   LegacyMigrationSummary,
   LogEntry,
+  MemoryEntry,
+  MemoryScope,
   MemorySuggestion,
   ParkedIssueInfo,
   ProjectEnvProfile,
@@ -100,12 +102,16 @@ export function createDefaultConfig(): AppConfig {
     rules: [],
     environments: [],
     agentMemory: '',
+    memoryEntries: [],
     autonomy: {
       autoTriageNewIssues: false,
       autoWatchServices: false,
       serviceWatchIntervalMinutes: 5,
       autoExtractMemory: true,
       autoVerifyMcpOnDispatch: true,
+      autoResumeOnReopen: true,
+      autoEscalateTriage: false,
+      exposeRawDbCredentialsInPrompt: false,
     },
     policy: {
       allowAutonomousExecution: false,
@@ -139,6 +145,9 @@ export function createDefaultConfig(): AppConfig {
       defaultMode: 'worktree-fix',
       maxConcurrent: 2,
       defaultWorktreeBase: 'HEAD',
+      worktreeRetentionHours: 72,
+      taskTimeoutMinutes: 30,
+      idleTimeoutMinutes: 12,
       defaultPromptTemplate: FULL_AUTO_MCP_TEMPLATE,
       promptTemplates: createDefaultPromptTemplates(),
       defaultPromptTemplateId: DEFAULT_PROMPT_TEMPLATE_ID,
@@ -269,6 +278,28 @@ export class AppStore {
       rules: Array.isArray(raw.rules) ? raw.rules : def.rules,
       environments: Array.isArray(raw.environments) ? raw.environments.map(decryptEnvProfile) : def.environments,
       agentMemory: typeof raw.agentMemory === 'string' ? raw.agentMemory : def.agentMemory,
+      memoryEntries: (() => {
+        if (Array.isArray(raw.memoryEntries) && raw.memoryEntries.length > 0) {
+          return raw.memoryEntries as MemoryEntry[];
+        }
+        // Seamless one-time hydration from legacy flat agentMemory into global scoped MemoryEntry[]
+        const legacy = typeof raw.agentMemory === 'string' ? raw.agentMemory.trim() : '';
+        if (!legacy) return [];
+        const nowIso = new Date().toISOString();
+        return legacy
+          .split(/\r?\n/)
+          .map((l: string) => l.trim().replace(/^[-*•]\s*/, ''))
+          .filter(Boolean)
+          .map((rule: string, idx: number) => ({
+            id: `mem-legacy-${idx + 1}`,
+            rule,
+            category: 'general' as const,
+            scope: 'global' as const,
+            enabled: true,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          }));
+      })(),
       autonomy: { ...def.autonomy, ...(raw.autonomy || {}) },
       policy: {
         ...def.policy,
@@ -1004,20 +1035,45 @@ export class AppStore {
   addMemorySuggestion(params: {
     rule: string;
     category: MemorySuggestion['category'];
+    scope?: MemoryScope;
+    scopeTargetId?: string;
+    scopeLabel?: string;
     reason: string;
     sourceTaskId?: string;
     applyImmediately?: boolean;
   }): { applied: boolean; suggestion?: MemorySuggestion; duplicate?: boolean } {
     const cleanRule = (params.rule || '').trim().replace(/^[-*•]\s*/, '');
-    const existingRules = this.data.memorySuggestions.map((s) => s.rule);
+    const existingRules = [
+      ...this.data.memorySuggestions.map((s) => s.rule),
+      ...(this.data.config.memoryEntries || []).map((e) => e.rule),
+    ];
     if (isDuplicateMemoryRule(cleanRule, this.data.config.agentMemory || '', existingRules)) {
       return { applied: false, duplicate: true };
     }
 
+    const scope: MemoryScope = params.scope || 'global';
     if (params.applyImmediately) {
+      const nowIso = new Date().toISOString();
+      const entry: MemoryEntry = {
+        id: `mem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        rule: cleanRule,
+        category: params.category || 'general',
+        scope,
+        ...(params.scopeTargetId ? { scopeTargetId: params.scopeTargetId } : {}),
+        ...(params.scopeLabel ? { scopeLabel: params.scopeLabel } : {}),
+        enabled: true,
+        ...(params.sourceTaskId ? { sourceTaskId: params.sourceTaskId } : {}),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const nextEntries = [entry, ...(this.data.config.memoryEntries || [])].slice(0, 120);
       this.data.config = {
         ...this.data.config,
-        agentMemory: appendRuleToAgentMemory(this.data.config.agentMemory, cleanRule),
+        memoryEntries: nextEntries,
+        agentMemory:
+          scope === 'global'
+            ? appendRuleToAgentMemory(this.data.config.agentMemory, cleanRule)
+            : this.data.config.agentMemory,
       };
       this.persist();
       return { applied: true };
@@ -1027,6 +1083,9 @@ export class AppStore {
       id: `mem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       rule: cleanRule,
       category: params.category || 'general',
+      ...(scope !== 'global' ? { scope } : {}),
+      ...(params.scopeTargetId ? { scopeTargetId: params.scopeTargetId } : {}),
+      ...(params.scopeLabel ? { scopeLabel: params.scopeLabel } : {}),
       reason: params.reason || '从对话上下文自动提炼',
       sourceTaskId: params.sourceTaskId,
       createdAt: new Date().toISOString(),
@@ -1043,9 +1102,28 @@ export class AppStore {
     const idx = this.data.memorySuggestions.findIndex((s) => s.id === suggestionId);
     if (idx < 0) return false;
     const [picked] = this.data.memorySuggestions.splice(idx, 1);
+    const scope: MemoryScope = picked.scope || 'global';
+    const nowIso = new Date().toISOString();
+    const entry: MemoryEntry = {
+      id: picked.id,
+      rule: picked.rule,
+      category: picked.category,
+      scope,
+      ...(picked.scopeTargetId ? { scopeTargetId: picked.scopeTargetId } : {}),
+      ...(picked.scopeLabel ? { scopeLabel: picked.scopeLabel } : {}),
+      enabled: true,
+      ...(picked.sourceTaskId ? { sourceTaskId: picked.sourceTaskId } : {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const nextEntries = [entry, ...(this.data.config.memoryEntries || [])].slice(0, 120);
     this.data.config = {
       ...this.data.config,
-      agentMemory: appendRuleToAgentMemory(this.data.config.agentMemory, picked.rule),
+      memoryEntries: nextEntries,
+      agentMemory:
+        scope === 'global'
+          ? appendRuleToAgentMemory(this.data.config.agentMemory, picked.rule)
+          : this.data.config.agentMemory,
     };
     this.persist();
     return true;

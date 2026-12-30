@@ -5,9 +5,11 @@ import {
   ChevronDown,
   ChevronRight,
   GitCommitHorizontal,
+  GitMerge,
   History,
   PauseCircle,
   Play,
+  RefreshCw,
   Rocket,
   RotateCcw,
   ShieldAlert,
@@ -32,8 +34,14 @@ function EventIcon({ kind, status }: { kind: IssueTimelineEventKind; status: Iss
       return <Play size={12} />;
     case 'commit_push':
       return <GitCommitHorizontal size={14} />;
+    case 'branch_integrated':
+      return <GitMerge size={13} />;
     case 'deploy':
       return <Rocket size={13} />;
+    case 'verified':
+      return <ShieldCheck size={13} />;
+    case 'reopened':
+      return <RefreshCw size={13} />;
     case 'rollback':
       return <RotateCcw size={13} />;
     case 'approval_request':

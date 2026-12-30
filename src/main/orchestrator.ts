@@ -6,9 +6,11 @@ import {
   extractApprovalOptionsFromText,
   resolveApprovalOptions,
 } from '../shared/approvalOptions';
+import { searchSimilarHistoricalCases } from '../shared/caseSearch';
 import { isIssueOpen } from '../shared/issueFilters';
 import { resolveEffectiveGates, shouldAutoTriggerRule } from '../shared/policy';
 import { resolveEffectivePromptTemplate } from '../shared/promptDefaults';
+import { matchRoleAssignee } from '../shared/workflowRoles';
 import type {
   AgentConfig,
   AgentMcpCheckResult,
@@ -16,9 +18,13 @@ import type {
   ApprovalRecord,
   AutonomyLevel,
   BackupEntry,
+  BranchIntegrateResult,
+  CaseSearchHit,
   DeliveryTask,
   DependencyEdge,
   DeployPlan,
+  DeployPlanRunResult,
+  DeployPlanStepExecution,
   DeployResult,
   DeployStreamLogPayload,
   DispatchMode,
@@ -40,6 +46,7 @@ import type {
   ServiceRuntimeStatus,
   StartShServiceItem,
   TaskDeploymentRecord,
+  TriageVerdict,
   WorkspaceScanSummary,
 } from '../shared/types';
 import {
@@ -58,6 +65,8 @@ import {
   buildDeliveryPrompt,
   buildFreeformAgentPrompt,
   buildHandoffViaAgentPrompt,
+  buildReopenFollowUpPrompt,
+  buildTriageEscalationPrompt,
   matchProjectEnvironments,
 } from './agent-runtime/prompt';
 import { candidateToServiceAsset, discoverWorkspaceServices } from './workspaceScanner';
@@ -68,6 +77,7 @@ import {
   isAbortError,
   mergeSyncedT3Messages,
   openAgentApp,
+  prepareGitWorktree,
   refreshT3TaskState,
   resolveEffectiveAgentModel,
   runAgentFollowUp,
@@ -82,6 +92,11 @@ import {
 } from './issue-sources/sourceManager';
 import { AgentiMcpServer, type AgentiMcpBackend } from './mcp/mcpServer';
 import { PolicyGateRuntime } from './mcp/policyGate';
+import {
+  integrateWorktreeToTargetBranch,
+  resolveActualBranchName,
+  safeRemoveGitWorktree,
+} from './release-engine/gitService';
 import {
   analyzeWorkspaceImpact,
   buildServiceDependencyGraph,
@@ -110,8 +125,12 @@ export class AgentiOrchestrator {
 
   private timer: NodeJS.Timeout | null = null;
   private serviceWatchTimer: NodeJS.Timeout | null = null;
+  private taskWatchdogTimer: NodeJS.Timeout | null = null;
+  private worktreeGcTimer: NodeJS.Timeout | null = null;
   private watchingServices = false;
   private lastAlertNotifiedAt = new Map<string, number>();
+  private lastActivityAtByTask = new Map<string, number>();
+  private recentSelfHandoffAt = new Map<string, number>();
   private parkedTimer: NodeJS.Timeout | null = null;
   private t3Watchers = new Map<string, NodeJS.Timeout>();
   private t3WatcherFailures = new Map<string, number>();
@@ -181,6 +200,8 @@ export class AgentiOrchestrator {
     }
     this.checkExpiredParkedIssues(false);
     this.parkedTimer = setInterval(() => this.checkExpiredParkedIssues(true), 60_000);
+    this.taskWatchdogTimer = setInterval(() => void this.checkTaskTimeouts(), 30_000);
+    this.worktreeGcTimer = setInterval(() => void this.runWorktreeGcNow(), 60 * 60_000);
 
     await this.syncRuntimeServicesWithConfig();
     this.emitState();
@@ -309,6 +330,14 @@ export class AgentiOrchestrator {
     if (this.parkedTimer) {
       clearInterval(this.parkedTimer);
       this.parkedTimer = null;
+    }
+    if (this.taskWatchdogTimer) {
+      clearInterval(this.taskWatchdogTimer);
+      this.taskWatchdogTimer = null;
+    }
+    if (this.worktreeGcTimer) {
+      clearInterval(this.worktreeGcTimer);
+      this.worktreeGcTimer = null;
     }
     for (const tid of Array.from(this.t3Watchers.keys())) {
       this.stopT3Watcher(tid);
@@ -500,6 +529,11 @@ export class AgentiOrchestrator {
                   fromStatus: prev.status,
                   toStatus: item.status,
                 });
+                if (!isIssueOpen(prev) && isIssueOpen(item)) {
+                  void this.handleIssueReopened(prev, item);
+                } else if (isIssueOpen(prev) && !isIssueOpen(item)) {
+                  this.handleExternalIssueClosed(item);
+                }
               }
             }
           }
@@ -559,7 +593,14 @@ export class AgentiOrchestrator {
     const existingTask = this.store.getTasks().find((t) => t.issueKey === issue.key);
     if (existingTask && existingTask.status !== 'failed') return;
 
-    const decision = triageIncomingIssue(issue, cfg);
+    let decision = triageIncomingIssue(issue, cfg);
+    // Stage 1 detail enrichment: when shallow list fields yield low confidence, fetch full detail (comments/steps/screenshots) before deciding
+    if (decision.shouldDispatch && decision.confidence === 'low') {
+      const detail = await this.getIssueDetail(issue.key).catch(() => undefined);
+      if (detail) {
+        decision = triageIncomingIssue(issue, cfg, detail);
+      }
+    }
     if (!decision.shouldDispatch) return;
 
     this.store.appendIssueEvent(issue.key, {
@@ -598,6 +639,252 @@ export class AgentiOrchestrator {
       this.store.upsertTask(res.task);
       this.emitState();
     }
+  }
+
+  /**
+   * Reopen auto-resume: when QA reopens a previously handled issue (`resolved/closed -> active`),
+   * pull latest delta comments & new screenshots and wake the original task thread.
+   */
+  async handleIssueReopened(prev: IssueItem, fresh: IssueItem): Promise<void> {
+    if (this.store.isIssueParked(fresh.key)) return;
+    const cfg = this.store.getConfig();
+    const existingTask = this.store.getTasks().find((t) => t.issueKey === fresh.key);
+    if (!existingTask) {
+      await this.handleNewIssueAutoTrigger(fresh);
+      return;
+    }
+    if (existingTask.status === 'running' || existingTask.status === 'queued') return;
+
+    const detail = await this.getIssueDetail(fresh.key).catch(() => undefined);
+    const prevTs = Date.parse(existingTask.updatedAt || existingTask.createdAt || '') || 0;
+    const deltaActivities = (detail?.activities || []).filter((act) => {
+      if (!act.date) return true;
+      const ts = Date.parse(act.date);
+      return Number.isNaN(ts) || ts >= prevTs - 60_000;
+    });
+    const newAttachments = detail?.attachments || [];
+    const lastComment = [...deltaActivities].reverse().find((a) => a.comment?.trim())?.comment;
+
+    this.store.appendIssueEvent(fresh.key, {
+      kind: 'reopened',
+      status: 'warn',
+      title: `复测打回重新激活（${prev.status} → ${fresh.status}）`,
+      summary: lastComment?.slice(0, 220) || '缺陷已重新激活，准备续修',
+      taskId: existingTask.id,
+      actor: 'Agent One 监控',
+    });
+
+    const shouldAutoResume =
+      Boolean(cfg.policy.allowAutonomousExecution) &&
+      cfg.autonomy?.autoResumeOnReopen !== false;
+
+    if (!shouldAutoResume) {
+      existingTask.messages.push({
+        role: 'system',
+        text: `⚠️ 缺陷 #${fresh.externalId} 已被重新激活（${prev.status} → ${fresh.status}）${lastComment ? `，打回备注：${lastComment}` : ''}。如需续修可点击底部「继续处理」。`,
+        createdAt: new Date().toISOString(),
+      });
+      existingTask.updatedAt = new Date().toISOString();
+      this.store.upsertTask(existingTask);
+      this.emitState();
+      return;
+    }
+
+    // Re-create worktree if it was cleaned up previously
+    if (
+      existingTask.mode === 'worktree-fix' &&
+      existingTask.workDir &&
+      !fs.existsSync(existingTask.workDir) &&
+      existingTask.branchName
+    ) {
+      try {
+        existingTask.workDir = await prepareGitWorktree(
+          existingTask.repoPath,
+          existingTask.branchName,
+          existingTask.resolvedBaseBranch || existingTask.baseBranch || 'HEAD',
+        );
+        existingTask.worktreeCleanedAt = undefined;
+      } catch (err) {
+        this.store.addLog(
+          'warn',
+          'agent',
+          `Reopen 重建 Worktree 失败（回退主仓）：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    existingTask.deployRetries = 0;
+    existingTask.integratedIntoBranch = undefined;
+    existingTask.integratedCommitHash = undefined;
+    existingTask.verifiedAt = undefined;
+    this.store.upsertTask(existingTask);
+
+    const followUpPrompt = buildReopenFollowUpPrompt({
+      taskId: existingTask.id,
+      issue:
+        detail || {
+          ...fresh,
+          descriptionText: fresh.description || fresh.title,
+          attachments: [],
+        },
+      fromStatus: prev.status,
+      toStatus: fresh.status,
+      deltaActivities,
+      newAttachments,
+      previousSummary: existingTask.summary,
+    });
+
+    this.store.addLog(
+      'info',
+      'agent',
+      `检测到缺陷 #${fresh.externalId} 复测打回，正在自动唤醒原线程 ${existingTask.id} 续修`,
+    );
+    await this.continueTaskWithAgent({
+      taskId: existingTask.id,
+      agentId: existingTask.agentId,
+      mode: existingTask.mode,
+      model: existingTask.model,
+      reasoningEffort: existingTask.reasoningEffort,
+      message: followUpPrompt,
+    });
+  }
+
+  /**
+   * External close circuit breaker: when an issue is closed/resolved externally (not by us),
+   * cancel queued tasks and expire stale pending approvals automatically.
+   */
+  handleExternalIssueClosed(issue: IssueItem): void {
+    const selfTs = this.recentSelfHandoffAt.get(issue.key) || 0;
+    if (Date.now() - selfTs < 60_000) return;
+
+    let changed = false;
+    const nowIso = new Date().toISOString();
+    for (const task of this.store.getTasks()) {
+      if (task.issueKey !== issue.key) continue;
+      if (task.status === 'queued') {
+        this.dispatchQueue.cancel(task.id);
+        task.status = 'stopped';
+        task.phase = 'stopped';
+        task.updatedAt = nowIso;
+        task.messages.push({
+          role: 'system',
+          text: `ℹ️ 远端缺陷 #${issue.externalId} 已变更为「${issue.status}」，已自动取消排队执行。`,
+          createdAt: nowIso,
+        });
+        this.store.upsertTask(task);
+        changed = true;
+      } else if (task.status === 'waiting_approval') {
+        const expired = this.policyGate.expireApprovalsForTask(
+          task.id,
+          `远端缺陷已变更为 ${issue.status}，自动作废待审批项`,
+        );
+        if (expired.length > 0) {
+          task.status = 'stopped';
+          task.phase = 'stopped';
+          task.updatedAt = nowIso;
+          task.messages.push({
+            role: 'system',
+            text: `ℹ️ 远端缺陷 #${issue.externalId} 已变更为「${issue.status}」，已自动作废 ${expired.length} 条待审批项并停止等待。`,
+            createdAt: nowIso,
+          });
+          this.store.upsertTask(task);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.store.addLog('info', 'monitor', `远端缺陷 #${issue.externalId} 已外部关闭，已自动清理排队与待审批任务`);
+      this.emitState();
+    }
+  }
+
+  /**
+   * Unattended runtime watchdog: terminates hung CLI/T3 tasks exceeding wall-clock or idle timeout
+   * so concurrency slots are never permanently blocked.
+   */
+  async checkTaskTimeouts(nowMs = Date.now()): Promise<string[]> {
+    const cfg = this.store.getConfig();
+    const maxWallMin = Number(cfg.dispatch.taskTimeoutMinutes ?? 30);
+    const maxIdleMin = Number(cfg.dispatch.idleTimeoutMinutes ?? 12);
+    if (maxWallMin <= 0 && maxIdleMin <= 0) return [];
+
+    const timedOutIds: string[] = [];
+    for (const task of this.store.getTasks()) {
+      if (task.status !== 'running') continue;
+      // Exempt tasks currently running a build/deploy inside ReleaseEngine
+      if (task.phase === 'deploying') continue;
+
+      const startedMs = Date.parse(task.runStartedAt || task.updatedAt || '') || nowMs;
+      const lastActMs = this.lastActivityAtByTask.get(task.id) || startedMs;
+      const wallElapsedMin = (nowMs - startedMs) / 60_000;
+      const idleElapsedMin = (nowMs - lastActMs) / 60_000;
+
+      let reason = '';
+      if (maxWallMin > 0 && wallElapsedMin >= maxWallMin) {
+        reason = `单轮执行时长已达上限（${maxWallMin} 分钟）`;
+      } else if (maxIdleMin > 0 && idleElapsedMin >= maxIdleMin) {
+        reason = `已连续 ${maxIdleMin} 分钟无流式输出或 MCP 工具调用`;
+      }
+      if (!reason) continue;
+
+      timedOutIds.push(task.id);
+      this.store.addLog('error', 'agent', `任务 ${task.id} 超时熔断：${reason}，已自动停止并释放并发槽位`);
+      await this.stopTask(task.id);
+      const latest = this.store.getTask(task.id);
+      if (latest) {
+        latest.status = 'failed';
+        latest.phase = 'failed';
+        latest.error = `执行超时自动熔断：${reason}`;
+        latest.updatedAt = new Date(nowMs).toISOString();
+        latest.messages.push({
+          role: 'system',
+          text: `⏱️ ${latest.error}（已自动释放并发队列槽位，可点击底部「继续处理」手动重试）。`,
+          createdAt: latest.updatedAt,
+        });
+        this.store.upsertTask(latest);
+        this.recordTaskFinishedEvent(latest);
+        this.cb.onTaskFinished?.(latest);
+      }
+      this.lastActivityAtByTask.delete(task.id);
+    }
+
+    if (timedOutIds.length > 0) {
+      this.dispatchQueue.drain();
+      this.emitState();
+    }
+    return timedOutIds;
+  }
+
+  /**
+   * Periodic worktree GC: removes clean, already-pushed/integrated worktrees of finished tasks
+   * older than `worktreeRetentionHours`.
+   */
+  async runWorktreeGcNow(nowMs = Date.now()): Promise<number> {
+    const retentionHours = Number(this.store.getConfig().dispatch.worktreeRetentionHours ?? 72);
+    if (retentionHours <= 0) return 0;
+    const cutoffMs = nowMs - retentionHours * 3600_000;
+    let cleaned = 0;
+
+    for (const task of this.store.getTasks()) {
+      if (task.mode !== 'worktree-fix' || !task.workDir || task.worktreeCleanedAt) continue;
+      if (task.status !== 'completed' && task.status !== 'stopped') continue;
+      const updatedMs = Date.parse(task.updatedAt || task.createdAt || '') || nowMs;
+      if (updatedMs > cutoffMs) continue;
+
+      const res = await safeRemoveGitWorktree(task.repoPath, task.workDir, {
+        integratedIntoBranch: task.integratedIntoBranch,
+      });
+      if (res.ok) {
+        task.worktreeCleanedAt = new Date(nowMs).toISOString();
+        this.store.upsertTask(task);
+        cleaned += 1;
+      }
+    }
+    if (cleaned > 0) {
+      this.store.addLog('info', 'system', `Worktree 自动回收：已清理 ${cleaned} 个历史隔离工作区`);
+      this.emitState();
+    }
+    return cleaned;
   }
 
   // ---- D. Pre-Dispatch MCP Connectivity Verifier ----
@@ -713,6 +1000,15 @@ export class AgentiOrchestrator {
               const existingOpen = this.store
                 .getServiceAlerts()
                 .find((a) => a.serviceId === svc.id && !a.acknowledged);
+              // Correlate anomaly with any deployment of the same service finished within the last 15 minutes
+              const suspectDep = this.store.getRecentDeployments().find((d) => {
+                if (d.serviceId !== svc.id || d.action !== 'deploy') return false;
+                const ts = Date.parse(d.finishedAt || d.startedAt || '');
+                return !Number.isNaN(ts) && Date.now() - ts <= 15 * 60_000;
+              });
+              const suspectTask = suspectDep?.taskId
+                ? this.store.getTask(suspectDep.taskId)
+                : undefined;
               const alert: ServiceAlertRecord = existingOpen
                 ? {
                     ...existingOpen,
@@ -720,6 +1016,11 @@ export class AgentiOrchestrator {
                     summary: st.summary,
                     errorHighlight: errorHighlight || existingOpen.errorHighlight,
                     tailLog: tailLog || existingOpen.tailLog,
+                    suspectDeploymentId: suspectDep?.id || existingOpen.suspectDeploymentId,
+                    suspectTaskId: suspectDep?.taskId || existingOpen.suspectTaskId,
+                    suspectIssueExternalId:
+                      suspectTask?.externalId || existingOpen.suspectIssueExternalId,
+                    suspectBackupName: suspectDep?.backupName || existingOpen.suspectBackupName,
                     updatedAt: nowIso,
                   }
                 : {
@@ -731,6 +1032,10 @@ export class AgentiOrchestrator {
                     summary: st.summary,
                     errorHighlight,
                     tailLog,
+                    suspectDeploymentId: suspectDep?.id,
+                    suspectTaskId: suspectDep?.taskId,
+                    suspectIssueExternalId: suspectTask?.externalId,
+                    suspectBackupName: suspectDep?.backupName,
                     detectedAt: nowIso,
                     updatedAt: nowIso,
                     acknowledged: false,
@@ -789,15 +1094,17 @@ export class AgentiOrchestrator {
         : '',
       '',
       '请结合本地对应仓库代码与远端日志（必要时可调 `deploy_status` / `deploy_logs` / `deploy_backups`）：',
-      '1. 快速定位导致服务异常或退出的根本原因；',
-      '2. 明确给出建议处置方案（是否需要修复代码重新发布、直接回滚最近稳定备份，还是调整配置/释放端口）；',
-      '3. 若需执行回滚或发版，请遵循当前放权策略与门禁执行。',
+      '1. 快速定位导致服务异常或退出的根本原因（未获用户明确指令前严禁私自修改本地业务代码）；',
+      '2. 明确给出建议处置方案（是否直接回滚最近稳定备份、修复代码重新发布，还是调整配置/释放端口）；',
+      '3. 如判断需要立即回滚或重启发布，可直接调用 `deploy_rollback` / `deploy_run`（策略门禁会自动弹出人工审批卡片由用户确认，无需绕过）。',
     ].filter(Boolean);
 
+    // Use current-branch-fix + approve-before-push instead of analyze-only so deploy_rollback can properly trigger an approval card rather than a hard deny!
     const res = await this.startChatTask({
       prompt: promptLines.join('\n'),
       serviceId: alert.serviceId,
-      mode: 'analyze-only',
+      mode: 'current-branch-fix',
+      autonomyLevel: 'approve-before-push',
     });
     if (res.ok && res.task) {
       alert.investigateTaskId = res.task.id;
@@ -916,6 +1223,7 @@ export class AgentiOrchestrator {
     const preferWebResolve = this.store.isPreferWebResolve(source.id);
     const result = await this.sourceManager.handoffIssue(source, issue, req, { preferWebResolve });
     if (result.ok) {
+      this.recentSelfHandoffAt.set(issue.key, Date.now());
       if (result.usedWebFormFallback) {
         this.store.markPreferWebResolve(source.id);
       }
@@ -1366,6 +1674,7 @@ export class AgentiOrchestrator {
     const ctrl = new AbortController();
     this.abortControllers.set(task.id, ctrl);
     const startMs = Date.now();
+    this.lastActivityAtByTask.set(task.id, startMs);
     task.status = 'running';
     task.phase = 'investigating';
     task.runStartedAt = new Date(startMs).toISOString();
@@ -1376,6 +1685,13 @@ export class AgentiOrchestrator {
     try {
       if (!task.baselineDirtyFiles) {
         task.baselineDirtyFiles = await captureRepoDirtyBaseline(task.repoPath);
+      }
+      if (!task.resolvedBaseBranch) {
+        const rawBase = (task.baseBranch || '').trim().replace(/^origin\//, '');
+        task.resolvedBaseBranch =
+          rawBase && rawBase !== 'HEAD'
+            ? rawBase
+            : await resolveActualBranchName(task.repoPath);
       }
       if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) {
         throw new Error('TASK_ABORTED');
@@ -1399,6 +1715,15 @@ export class AgentiOrchestrator {
         task.extraRepoPaths,
         explicitEnvIds,
       );
+      const similarCases = searchSimilarHistoricalCases({
+        query: `${detail.title} ${detail.moduleTitle || ''} ${detail.descriptionText.slice(0, 400)}`,
+        tasks: this.store.getTasks(),
+        issueEvents: this.store.getIssueEvents(),
+        services: cfg.services,
+        excludeIssueKey: task.issueKey,
+        limit: 2,
+        minScore: 1.8,
+      });
 
       const prompt = buildDeliveryPrompt({
         taskId: task.id,
@@ -1408,14 +1733,18 @@ export class AgentiOrchestrator {
         gates,
         templateContent,
         services,
+        repoPath: task.repoPath,
         extraDirs: task.extraRepoPaths,
         envProfiles,
+        exposeRawDbCredentials: Boolean(cfg.autonomy?.exposeRawDbCredentialsInPrompt),
         handoffDefaults: {
           resolve: prefs.defaultResolveAssigneeBySource?.[task.sourceId],
           assign: prefs.defaultAssignAssigneeBySource?.[task.sourceId],
           roleAssignees: prefs.roleAssigneesBySource?.[task.sourceId] || [],
         },
         agentMemory: cfg.agentMemory,
+        memoryEntries: cfg.memoryEntries,
+        similarCases,
         extraPrompt,
       });
 
@@ -1441,6 +1770,7 @@ export class AgentiOrchestrator {
         signal: ctrl.signal,
         onProgress: (rawSnippet, streamingText, streamingSteps) => {
           if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
+          this.lastActivityAtByTask.set(task.id, Date.now());
           task.rawLog = rawSnippet;
           if (streamingText !== undefined) task.streamingText = streamingText;
           if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -1598,9 +1928,12 @@ export class AgentiOrchestrator {
         gates,
         services,
         openIssues,
+        repoPath: task.repoPath,
         extraDirs: task.extraRepoPaths,
         envProfiles,
+        exposeRawDbCredentials: Boolean(cfg.autonomy?.exposeRawDbCredentialsInPrompt),
         agentMemory: cfg.agentMemory,
+        memoryEntries: cfg.memoryEntries,
       });
 
       const syntheticIssue: IssueDetail = {
@@ -1634,6 +1967,7 @@ export class AgentiOrchestrator {
         signal: ctrl.signal,
         onProgress: (rawSnippet, streamingText, streamingSteps) => {
           if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
+          this.lastActivityAtByTask.set(task.id, Date.now());
           task.rawLog = rawSnippet;
           if (streamingText !== undefined) task.streamingText = streamingText;
           if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -2692,6 +3026,404 @@ export class AgentiOrchestrator {
     return rollbackRes;
   }
 
+  async integrateTaskBranch(params: {
+    taskId: string;
+    targetBranch?: string;
+    strategy?: 'merge-to-base' | 'create-pr';
+    push?: boolean;
+    cleanupWorktree?: boolean;
+  }): Promise<BranchIntegrateResult> {
+    const task = this.store.getTask(params.taskId);
+    if (!task) {
+      return {
+        ok: false,
+        strategy: params.strategy || 'merge-to-base',
+        sourceBranch: '',
+        targetBranch: params.targetBranch || '',
+        summary: `未找到任务线程: ${params.taskId}`,
+        error: '任务不存在',
+      };
+    }
+    let targetBranch = (params.targetBranch || task.resolvedBaseBranch || task.baseBranch || '')
+      .trim()
+      .replace(/^origin\//, '');
+    if (!targetBranch || targetBranch === 'HEAD') {
+      targetBranch = (await resolveActualBranchName(task.repoPath)) || '';
+    }
+    const res = await integrateWorktreeToTargetBranch({
+      repoPath: task.repoPath,
+      workDir: task.workDir || task.repoPath,
+      targetBranch,
+      strategy: params.strategy || 'merge-to-base',
+      push: params.push !== false,
+      cleanupWorktree: Boolean(params.cleanupWorktree),
+      prTitle: `fix(#${task.externalId}): ${task.issueTitle}`,
+    });
+    this.recordBranchIntegrated(task, res);
+    return res;
+  }
+
+  private recordBranchIntegrated(task: DeliveryTask | undefined, res: BranchIntegrateResult): void {
+    if (!task) return;
+    if (res.ok) {
+      if (res.strategy === 'merge-to-base') {
+        task.integratedIntoBranch = res.targetBranch;
+        task.integratedCommitHash = res.mergedCommitHash;
+      }
+      if (res.pullRequestUrl) task.pullRequestUrl = res.pullRequestUrl;
+      if (res.worktreeCleaned) task.worktreeCleanedAt = new Date().toISOString();
+      task.messages.push({
+        role: 'system',
+        text: `🔀 ${res.summary}`,
+        createdAt: new Date().toISOString(),
+      });
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+    }
+    if (task.issueKey && !task.issueKey.startsWith('chat:')) {
+      this.store.appendIssueEvent(task.issueKey, {
+        kind: 'branch_integrated',
+        status: res.ok ? 'success' : 'error',
+        title: res.ok
+          ? res.strategy === 'create-pr'
+            ? `已创建 PR → ${res.targetBranch}`
+            : `已合入测试基线分支 ${res.targetBranch}`
+          : `合入分支 ${res.targetBranch} 失败`,
+        summary: res.summary,
+        taskId: task.id,
+        actor: task.agentName,
+        meta: {
+          branch: res.targetBranch,
+          commitHash: res.mergedCommitHash,
+          pushed: res.pushed,
+          via: 'mcp',
+        },
+      });
+    }
+    this.emitState();
+  }
+
+  async cleanupTaskWorktree(params: {
+    taskId: string;
+    force?: boolean;
+  }): Promise<{ ok: boolean; message: string; error?: string }> {
+    const task = this.store.getTask(params.taskId);
+    if (!task) return { ok: false, message: `未找到任务线程: ${params.taskId}`, error: '任务不存在' };
+    if (!task.workDir) return { ok: true, message: '该任务未创建独立 Worktree' };
+    const res = await safeRemoveGitWorktree(task.repoPath, task.workDir, {
+      force: Boolean(params.force),
+      integratedIntoBranch: task.integratedIntoBranch,
+    });
+    if (res.ok) {
+      task.worktreeCleanedAt = new Date().toISOString();
+      task.messages.push({
+        role: 'system',
+        text: `🧹 ${res.message}`,
+        createdAt: task.worktreeCleanedAt,
+      });
+      task.updatedAt = task.worktreeCleanedAt;
+      this.store.upsertTask(task);
+      this.emitState();
+    }
+    return res;
+  }
+
+  async runDeployPlan(params: {
+    taskId?: string;
+    serviceIds?: string[];
+    skipHealthCheck?: boolean;
+  }): Promise<DeployPlanRunResult> {
+    const cfg = this.store.getConfig();
+    const task = params.taskId ? this.store.getTask(params.taskId) : undefined;
+    const scopeIds =
+      params.serviceIds && params.serviceIds.length > 0
+        ? params.serviceIds
+            .map((ref) => cfg.services.find((s) => s.id === ref || s.name === ref)?.id)
+            .filter((id): id is string => Boolean(id))
+        : undefined;
+
+    const repoPathOverrides =
+      task?.workDir &&
+      task.repoPath &&
+      path.resolve(task.workDir).toLowerCase() !== path.resolve(task.repoPath).toLowerCase()
+        ? { [task.repoPath]: task.workDir }
+        : undefined;
+
+    const impact = await analyzeWorkspaceImpact({
+      services: cfg.services,
+      scopeServiceIds: scopeIds,
+      repoPathOverrides,
+      fallbackBaseRef: task?.resolvedBaseBranch || task?.baseBranch,
+      isUnmergedWorktree: task?.mode === 'worktree-fix' && !task?.integratedIntoBranch,
+    });
+    if (task) {
+      task.impact = impact;
+      this.store.upsertTask(task);
+    }
+
+    const planSteps =
+      impact.releasePlan.length > 0
+        ? impact.releasePlan
+        : (scopeIds || []).map((sid, idx) => {
+            const svc = cfg.services.find((s) => s.id === sid)!;
+            return {
+              order: idx + 1,
+              serviceId: svc.id,
+              serviceName: svc.name,
+              stack: svc.stack,
+              action: svc.libraryOnly || !svc.deploy ? ('local-install' as const) : ('build-and-deploy' as const),
+              dependsOn: [],
+              reason: '显式指定服务',
+            };
+          });
+
+    const executions: DeployPlanStepExecution[] = [];
+    let failedStepInfo: { serviceName: string; failedStep?: DeployResult['failedStep']; tailLog?: string } | null = null;
+
+    for (const step of planSteps) {
+      if (failedStepInfo) {
+        executions.push({
+          order: step.order,
+          serviceId: step.serviceId,
+          serviceName: step.serviceName,
+          action: step.action,
+          status: 'aborted',
+          summary: `上游步骤（${failedStepInfo.serviceName}）失败，已熔断跳过`,
+        });
+        continue;
+      }
+
+      if (step.action === 'skip-docs-only') {
+        executions.push({
+          order: step.order,
+          serviceId: step.serviceId,
+          serviceName: step.serviceName,
+          action: step.action,
+          status: 'skipped',
+          summary: step.reason,
+        });
+        continue;
+      }
+
+      const svc = cfg.services.find((s) => s.id === step.serviceId);
+      if (!svc) {
+        failedStepInfo = { serviceName: step.serviceName };
+        executions.push({
+          order: step.order,
+          serviceId: step.serviceId,
+          serviceName: step.serviceName,
+          action: step.action,
+          status: 'failed',
+          summary: `未找到服务资产: ${step.serviceId}`,
+        });
+        continue;
+      }
+
+      const res = await this.runDeploy({
+        service: svc,
+        taskId: task?.id,
+        skipHealthCheck: params.skipHealthCheck,
+        installLocally: step.action === 'local-install',
+      });
+      executions.push({
+        order: step.order,
+        serviceId: svc.id,
+        serviceName: svc.name,
+        action: step.action,
+        status: res.ok ? 'success' : 'failed',
+        summary: res.summary,
+        backupName: res.backupName,
+        failedStep: res.failedStep,
+        tailLog: res.tailLog,
+      });
+      if (!res.ok) {
+        failedStepInfo = {
+          serviceName: svc.name,
+          failedStep: res.failedStep,
+          tailLog: res.tailLog,
+        };
+      }
+    }
+
+    const ok = !failedStepInfo;
+    const summary = ok
+      ? `拓扑发布计划全部完成（共 ${executions.filter((e) => e.status === 'success').length} 步成功）`
+      : `拓扑发布计划在「${failedStepInfo!.serviceName}」失败，已熔断后续步骤`;
+    return {
+      ok,
+      summary,
+      steps: executions,
+      ...(failedStepInfo
+        ? {
+            failedServiceName: failedStepInfo.serviceName,
+            failedStep: failedStepInfo.failedStep,
+            tailLog: failedStepInfo.tailLog,
+          }
+        : {}),
+    };
+  }
+
+  searchSimilarCases(params: {
+    query: string;
+    service?: string;
+    excludeIssueKey?: string;
+    limit?: number;
+  }): CaseSearchHit[] {
+    return searchSimilarHistoricalCases({
+      query: params.query,
+      tasks: this.store.getTasks(),
+      issueEvents: this.store.getIssueEvents(),
+      services: this.store.getConfig().services,
+      serviceFilter: params.service,
+      excludeIssueKey: params.excludeIssueKey,
+      limit: params.limit,
+    });
+  }
+
+  async escalateTaskToFix(params: {
+    taskId: string;
+    serviceId?: string;
+  }): Promise<{ ok: boolean; task?: DeliveryTask; error?: string }> {
+    const task = this.store.getTask(params.taskId);
+    if (!task) return { ok: false, error: `未找到任务线程: ${params.taskId}` };
+    const cfg = this.store.getConfig();
+    const svcId = params.serviceId || task.triageVerdict?.targetServiceId || task.primaryServiceId;
+    const svc = svcId ? cfg.services.find((s) => s.id === svcId || s.name === svcId) : undefined;
+    const targetRepo = svc?.build.repoPath?.trim() || task.repoPath;
+    if (!targetRepo) return { ok: false, error: '未绑定目标服务仓库目录，无法升档进入修复模式' };
+
+    const nextBranch = task.branchName || `fix/issue-${task.externalId}`;
+    const baseBranch = task.resolvedBaseBranch || task.baseBranch || cfg.dispatch.defaultWorktreeBase || 'HEAD';
+    const nextAutonomy: AutonomyLevel =
+      cfg.policy.defaultAutonomyLevel === 'analyze-only'
+        ? 'approve-before-release'
+        : cfg.policy.defaultAutonomyLevel;
+
+    const repoChanged =
+      path.resolve(targetRepo).toLowerCase() !== path.resolve(task.repoPath).toLowerCase();
+    task.primaryServiceId = svc?.id || task.primaryServiceId;
+    task.repoPath = targetRepo;
+    task.mode = 'worktree-fix';
+    task.autonomyLevel = nextAutonomy;
+    task.branchName = nextBranch;
+    task.baseBranch = baseBranch;
+    task.resolvedBaseBranch =
+      baseBranch !== 'HEAD' ? baseBranch.replace(/^origin\//, '') : await resolveActualBranchName(targetRepo);
+    try {
+      task.workDir = await prepareGitWorktree(targetRepo, nextBranch, baseBranch);
+      task.baselineDirtyFiles = {};
+      task.worktreeCleanedAt = undefined;
+    } catch (err) {
+      return {
+        ok: false,
+        error: `创建目标服务 Worktree 失败: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    task.messages.push({
+      role: 'system',
+      text: `🚀 已从「只读初诊」升档为隔离 Worktree 修复模式（目标服务：${svc?.displayName || svc?.name || path.basename(targetRepo)} · 分支：${nextBranch} · 策略：${nextAutonomy}）。`,
+      createdAt: new Date().toISOString(),
+    });
+    this.store.upsertTask(task);
+    this.emitState();
+
+    const prompt = buildTriageEscalationPrompt({
+      taskId: task.id,
+      issueKey: task.issueKey,
+      externalId: task.externalId,
+      verdict: task.triageVerdict,
+      targetServiceName: svc?.displayName || svc?.name,
+    });
+    return this.continueTaskWithAgent({
+      taskId: task.id,
+      agentId: task.agentId,
+      mode: 'worktree-fix',
+      model: task.model,
+      reasoningEffort: task.reasoningEffort,
+      message: prompt,
+      startFresh: repoChanged,
+    });
+  }
+
+  async submitTriageVerdict(params: {
+    taskId: string;
+    verdict: TriageVerdict;
+  }): Promise<{ ok: boolean; escalated?: boolean; assigned?: boolean; message: string }> {
+    const task = this.store.getTask(params.taskId);
+    if (!task) return { ok: false, message: `未找到任务线程: ${params.taskId}` };
+
+    task.triageVerdict = params.verdict;
+    if (params.verdict.targetServiceId) {
+      task.primaryServiceId = params.verdict.targetServiceId;
+    }
+    task.updatedAt = new Date().toISOString();
+    this.store.upsertTask(task);
+
+    if (task.issueKey && !task.issueKey.startsWith('chat:')) {
+      this.store.appendIssueEvent(task.issueKey, {
+        kind: 'triaged',
+        status: params.verdict.confidence === 'high' ? 'success' : 'info',
+        title: `AI 初诊结论：归属 ${params.verdict.ownerRole}${params.verdict.targetServiceName ? ` · ${params.verdict.targetServiceName}` : ''}`,
+        summary: params.verdict.rootCause.slice(0, 240),
+        taskId: task.id,
+        actor: task.agentName,
+      });
+    }
+    this.emitState();
+
+    const cfg = this.store.getConfig();
+    const canAutoEscalate =
+      Boolean(cfg.policy.allowAutonomousExecution) &&
+      Boolean(cfg.autonomy?.autoEscalateTriage) &&
+      params.verdict.confidence === 'high';
+
+    if (canAutoEscalate && params.verdict.recommendedNext === 'assign-role' && cfg.policy.gates.allowAutoAssignByRole) {
+      const prefs = this.store.getWorkflowPrefs();
+      const matchedRole = matchRoleAssignee(
+        prefs.roleAssigneesBySource?.[task.sourceId],
+        params.verdict.ownerRole,
+      );
+      if (matchedRole && !task.issueKey.startsWith('chat:')) {
+        const res = await this.handoffIssue({
+          issueKey: task.issueKey,
+          taskId: task.id,
+          action: 'assign',
+          assignedTo: matchedRole.value,
+          assignedToLabel: matchedRole.label,
+          role: params.verdict.ownerRole,
+          comment: params.verdict.proposedComment || `AI 初诊根因：${params.verdict.rootCause}`,
+        });
+        if (res.ok) {
+          return {
+            ok: true,
+            assigned: true,
+            message: `已记录初诊结论并按分工自动转派给 ${matchedRole.label}`,
+          };
+        }
+      }
+    }
+
+    if (canAutoEscalate && params.verdict.recommendedNext === 'escalate-to-fix' && task.mode === 'analyze-only') {
+      setTimeout(() => {
+        void this.escalateTaskToFix({
+          taskId: task.id,
+          serviceId: params.verdict.targetServiceId,
+        });
+      }, 600);
+      return {
+        ok: true,
+        escalated: true,
+        message: '已记录高置信度初诊结论，将在本轮结束后自动升档切入目标服务 Worktree 修复。',
+      };
+    }
+
+    return {
+      ok: true,
+      message: '已保存结构化初诊结论卡，用户可在线程顶部一键切入修复或按分工转派。',
+    };
+  }
+
   async detectImpact(params: {
     serviceIds?: string[];
     isWorktree?: boolean;
@@ -2847,6 +3579,14 @@ export class AgentiOrchestrator {
       rollbackService: (p) => this.rollbackService(p),
       isServiceBusy: (svc) => this.releaseEngine.isTargetBusy(svc),
       onCommitPush: ({ taskId, issueKey, message, files, push, result, error }) => {
+        if (taskId && !error && result?.ok) {
+          const t = this.store.getTask(taskId);
+          if (t) {
+            t.hasCommittedCode = true;
+            t.updatedAt = new Date().toISOString();
+            this.store.upsertTask(t);
+          }
+        }
         const targetKey = issueKey || (taskId ? this.store.getTask(taskId)?.issueKey : undefined);
         if (!targetKey || targetKey.startsWith('chat:')) return;
         this.store.appendIssueEvent(targetKey, {
@@ -2868,6 +3608,41 @@ export class AgentiOrchestrator {
           },
         });
         this.emitState();
+      },
+      onBranchIntegrated: ({ taskId, result }) => {
+        const task = taskId ? this.store.getTask(taskId) : undefined;
+        this.recordBranchIntegrated(task, result);
+      },
+      runDeployPlan: (p) => this.runDeployPlan(p),
+      onHttpVerified: ({ taskId, issueKey, result }) => {
+        const task = taskId ? this.store.getTask(taskId) : undefined;
+        if (task && result.ok) {
+          task.verifiedAt = new Date().toISOString();
+          task.updatedAt = task.verifiedAt;
+          this.store.upsertTask(task);
+        }
+        const targetKey = issueKey || task?.issueKey;
+        if (targetKey && !targetKey.startsWith('chat:')) {
+          this.store.appendIssueEvent(targetKey, {
+            kind: 'verified',
+            status: result.ok ? 'success' : 'error',
+            title: result.ok
+              ? `业务接口自验通过 (${result.httpStatus ?? 200} · ${result.latencyMs}ms)`
+              : `业务接口自验未通过 (${result.httpStatus ?? 'ERR'})`,
+            summary: result.ok
+              ? `${result.method} ${result.url}${result.logDeltaClean ? ' · 远端日志无新增异常' : ''}`
+              : result.error || result.newErrorLines || '验证未通过',
+            taskId,
+            actor: task?.agentName || 'Agent',
+            meta: { via: 'mcp' },
+          });
+        }
+        this.emitState();
+      },
+      searchSimilarCases: (p) => this.searchSimilarCases(p),
+      submitTriageVerdict: (p) => this.submitTriageVerdict(p),
+      onTaskActivity: (taskId) => {
+        this.lastActivityAtByTask.set(taskId, Date.now());
       },
       saveMemoryRule: (params) => {
         const res = this.store.addMemorySuggestion(params);

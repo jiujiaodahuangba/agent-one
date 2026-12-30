@@ -219,6 +219,26 @@ export class SshSession {
     }
   }
 
+  /**
+   * Open a TCP forward channel through the SSH server to an intranet host:port
+   * (e.g. remote test MySQL / PostgreSQL bound to loopback or Docker network).
+   */
+  forwardOut(dstHost: string, dstPort: number): Promise<NodeJS.ReadWriteStream> {
+    return new Promise((resolve, reject) => {
+      if (this.closed) {
+        reject(new Error('SSH 会话已关闭，无法建立端口转发隧道'));
+        return;
+      }
+      this.client.forwardOut('127.0.0.1', 0, dstHost, dstPort, (err, stream) => {
+        if (err) {
+          reject(new Error(`SSH 隧道转发至 ${dstHost}:${dstPort} 失败: ${err.message}`));
+          return;
+        }
+        resolve(stream as unknown as NodeJS.ReadWriteStream);
+      });
+    });
+  }
+
   private getSftp(): Promise<SFTPWrapper> {
     if (this.sftpCache) return Promise.resolve(this.sftpCache);
     return new Promise((resolve, reject) => {

@@ -269,6 +269,24 @@ export class PolicyGateRuntime {
   }
 
   /**
+   * Expire all pending approvals belonging to a task (e.g., when remote issue is closed externally).
+   */
+  expireApprovalsForTask(taskId: string, reason: string): ApprovalRecord[] {
+    const expired: ApprovalRecord[] = [];
+    const nowIso = new Date().toISOString();
+    for (const rec of this.records.values()) {
+      if (rec.taskId === taskId && rec.status === 'pending') {
+        rec.status = 'expired';
+        rec.decidedAt = nowIso;
+        if (reason.trim()) rec.userNote = reason.trim();
+        this.onApprovalChanged?.({ ...rec });
+        expired.push({ ...rec });
+      }
+    }
+    return expired;
+  }
+
+  /**
    * End-to-end check for a gated MCP write tool call:
    * 1) Checks approvalToken validity if supplied (and rejects invalid/replayed tokens explicitly);
    * 2) Runs pure PolicyGate evaluation;
@@ -288,6 +306,9 @@ export class PolicyGateRuntime {
     targetServiceCount?: number;
     isWorktreeBranch?: boolean;
     isRoleBasedAssign?: boolean;
+    hasDirtyUnrelatedFiles?: boolean;
+    hasUnresolvedDeployFailure?: boolean;
+    hasUndeployedCodeChanges?: boolean;
     targetPayloadForDigest: unknown;
     approvalTitle: string;
     approvalPreview: ApprovalPreview;
@@ -340,6 +361,9 @@ export class PolicyGateRuntime {
       targetServiceCount: params.targetServiceCount,
       isWorktreeBranch: params.isWorktreeBranch,
       isRoleBasedAssign: params.isRoleBasedAssign,
+      hasDirtyUnrelatedFiles: params.hasDirtyUnrelatedFiles,
+      hasUnresolvedDeployFailure: params.hasUnresolvedDeployFailure,
+      hasUndeployedCodeChanges: params.hasUndeployedCodeChanges,
     });
 
     if (evaluation.decision === 'require_approval') {

@@ -372,7 +372,7 @@ export function AgentSetupView({
               <SettingsRow
                 icon={<Plug size={14} />}
                 title="派发前自动校验并接通 MCP"
-                description="启动任务前校验执行器 MCP 连通性，对支持自动写入的引擎自动补齐 20 个安全工具"
+                description="启动任务前校验执行器 MCP 连通性，对支持自动写入的引擎自动补齐 27 个安全工具"
                 control={
                   <ToggleSwitch
                     checked={autonomy.autoVerifyMcpOnDispatch}
@@ -380,6 +380,38 @@ export function AgentSetupView({
                       void updateAutonomy(
                         { autoVerifyMcpOnDispatch: v },
                         v ? '已开启派发前自动校验 MCP' : '已关闭派发前 MCP 校验',
+                      )
+                    }
+                  />
+                }
+              />
+              <SettingsRow
+                icon={<Zap size={14} />}
+                title="复测打回（Reopen）自动唤醒原线程续修"
+                description="检测到已解决缺陷被测试重新激活时，自动拉取打回备注与新截图并在原线程接着修"
+                control={
+                  <ToggleSwitch
+                    checked={autonomy.autoResumeOnReopen !== false}
+                    onChange={(v) =>
+                      void updateAutonomy(
+                        { autoResumeOnReopen: v },
+                        v ? '已开启复测打回自动续修' : '已关闭复测打回自动续修（仅提醒）',
+                      )
+                    }
+                  />
+                }
+              />
+              <SettingsRow
+                icon={<Rocket size={14} />}
+                title="高置信度初诊自动升档修复/转派"
+                description="只读初诊提交高置信度结论后，自动切换至目标服务 Worktree 开修或按分工转派"
+                control={
+                  <ToggleSwitch
+                    checked={Boolean(autonomy.autoEscalateTriage)}
+                    onChange={(v) =>
+                      void updateAutonomy(
+                        { autoEscalateTriage: v },
+                        v ? '已开启高置信度初诊自动升档' : '已关闭初诊自动升档（需手动点击按钮）',
                       )
                     }
                   />
@@ -571,7 +603,10 @@ export function AgentSetupView({
               {memorySuggestions.map((sug) => (
                 <div key={sug.id} className="memory-suggestion-row">
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontSize: 12.5, fontWeight: 550 }}>{sug.rule}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      {sug.scopeLabel && <StatusPill tone="accent">{sug.scopeLabel}</StatusPill>}
+                      <span style={{ fontSize: 12.5, fontWeight: 550 }}>{sug.rule}</span>
+                    </div>
                     <div style={{ fontSize: 11.25, color: 'var(--text-muted)' }}>{sug.reason}</div>
                   </div>
                   <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
@@ -598,6 +633,40 @@ export function AgentSetupView({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+          {(config.memoryEntries || []).filter((e) => e.scope !== 'global').length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+              <div style={{ fontSize: 11.75, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                按服务 / 来源分层记忆（仅在命中对应项目时精准注入，不污染其他项目）
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                {(config.memoryEntries || [])
+                  .filter((e) => e.scope !== 'global')
+                  .map((entry) => (
+                    <div key={entry.id} className="memory-suggestion-row">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                        <StatusPill tone={entry.scope === 'service' ? 'accent' : 'purple'}>
+                          {entry.scopeLabel || entry.scope}
+                        </StatusPill>
+                        <span style={{ fontSize: 12.25 }}>{entry.rule}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        title="删除此分层记忆"
+                        onClick={() =>
+                          void onSaveConfig({
+                            ...config,
+                            memoryEntries: (config.memoryEntries || []).filter((x) => x.id !== entry.id),
+                          })
+                        }
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  ))}
+              </div>
             </div>
           )}
           <textarea

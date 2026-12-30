@@ -292,7 +292,9 @@ export type RiskSignal =
   | 'shared_library_changed'
   | 'dirty_unrelated_files'
   | 'unmerged_worktree_branch'
-  | 'dependency_cycle';
+  | 'dependency_cycle'
+  | 'unresolved_deploy_failure'
+  | 'undeployed_code_changes';
 
 export interface DependencyEdge {
   fromServiceId: string;
@@ -343,6 +345,8 @@ export interface SafetyGates {
   multiServiceMode: 'auto-topo-order' | 'require-approval';
   allowAutoAssignByRole: boolean;
   allowAutoResolve: boolean;
+  /** Require at least one successful deployment when deployable service code changed before full-auto resolve */
+  requireDeployBeforeAutoResolve?: boolean;
   onDeployFailure: 'return-logs-to-agent' | 'auto-rollback' | 'pause-for-human';
   maxDeployRetriesPerTask: number;
   blockUnmergedWorktreeDeploy: boolean;
@@ -446,6 +450,8 @@ export interface DatabaseConnectionConfig {
   username?: string;
   password?: string;
   connectionUrl?: string;
+  /** Optional SSH server ID (from config.servers) used to tunnel into intranet databases */
+  sshServerId?: string;
   readOnly?: boolean;
   notes?: string;
 }
@@ -797,6 +803,107 @@ export interface TaskDeploymentRecord {
   tailLog?: string;
 }
 
+export interface TriageVerdict {
+  confidence: 'high' | 'medium' | 'low';
+  ownerRole: WorkflowRoleKey;
+  targetServiceId?: string;
+  targetServiceName?: string;
+  rootCause: string;
+  suspectFiles?: string[];
+  recommendedNext: 'escalate-to-fix' | 'assign-role' | 'wait-human';
+  proposedComment?: string;
+  submittedAt: string;
+}
+
+export interface BranchIntegrateResult {
+  ok: boolean;
+  strategy: 'merge-to-base' | 'create-pr';
+  sourceBranch: string;
+  targetBranch: string;
+  mergedCommitHash?: string;
+  pushed?: boolean;
+  pullRequestUrl?: string;
+  worktreeCleaned?: boolean;
+  conflictFiles?: string[];
+  summary: string;
+  error?: string;
+}
+
+export interface DeployPlanStepExecution {
+  order: number;
+  serviceId: string;
+  serviceName: string;
+  action: ReleasePlanStep['action'];
+  status: 'success' | 'failed' | 'skipped' | 'aborted';
+  summary: string;
+  backupName?: string;
+  failedStep?: DeployStepId;
+  tailLog?: string;
+}
+
+export interface DeployPlanRunResult {
+  ok: boolean;
+  summary: string;
+  steps: DeployPlanStepExecution[];
+  failedServiceName?: string;
+  failedStep?: DeployStepId;
+  tailLog?: string;
+}
+
+export interface DbQueryResult {
+  ok: boolean;
+  dbId: string;
+  dbName: string;
+  kind: DatabaseKind;
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  rowCount: number;
+  truncated: boolean;
+  durationMs: number;
+  error?: string;
+}
+
+export interface HttpVerifyResult {
+  ok: boolean;
+  url: string;
+  method: string;
+  httpStatus?: number;
+  statusMatched: boolean;
+  bodyMatched: boolean;
+  latencyMs: number;
+  responsePreview: string;
+  logDeltaClean?: boolean;
+  newErrorLines?: string;
+  error?: string;
+}
+
+export interface CaseSearchHit {
+  taskId: string;
+  issueKey: string;
+  externalId: string;
+  issueTitle: string;
+  serviceName?: string;
+  score: number;
+  changedFiles: string[];
+  summary: string;
+  resolvedAt: string;
+}
+
+export interface AgentDeliveryMetrics {
+  totalTasks: number;
+  completedTasks: number;
+  failedTasks: number;
+  waitingApprovalTasks: number;
+  autoDispatchedIssues: number;
+  resolvedIssues: number;
+  reopenedIssues: number;
+  firstPassRate: number | null;
+  avgDurationMs: number | null;
+  approvalInterceptions: number;
+  totalDeploys: number;
+  deploySuccessRate: number | null;
+}
+
 export interface DeliveryTask {
   id: string;
   issueKey: string;
@@ -827,7 +934,20 @@ export interface DeliveryTask {
   autonomyLevel: AutonomyLevel;
   gatesOverride?: Partial<SafetyGates>;
   baseBranch?: string;
+  /** Concrete resolved branch name if baseBranch was 'HEAD' at task start */
+  resolvedBaseBranch?: string;
   branchName?: string;
+  /** Target branch name once the worktree branch has been cleanly integrated */
+  integratedIntoBranch?: string;
+  integratedCommitHash?: string;
+  pullRequestUrl?: string;
+  worktreeCleanedAt?: string;
+  /** True once workspace_commit_push committed code in this task */
+  hasCommittedCode?: boolean;
+  /** Timestamp of latest successful post-deploy business verification */
+  verifiedAt?: string;
+  /** Structured triage result submitted by analyze-only stage */
+  triageVerdict?: TriageVerdict;
   status: TaskStatus;
   phase: TaskPhase;
   sessionId?: string;
@@ -975,6 +1095,27 @@ export interface AgentAutonomySettings {
   autoExtractMemory: boolean;
   /** D: Verify & auto-sync local MCP registration before dispatching supported engines */
   autoVerifyMcpOnDispatch: boolean;
+  /** Automatically wake original thread when a resolved/closed issue is reopened by QA */
+  autoResumeOnReopen?: boolean;
+  /** Allow high-confidence triage verdicts to auto-escalate to worktree-fix or role-assign */
+  autoEscalateTriage?: boolean;
+  /** Legacy compatibility opt-in: expose raw DB password in prompt (default false; use env_db_query instead) */
+  exposeRawDbCredentialsInPrompt?: boolean;
+}
+
+export type MemoryScope = 'global' | 'service' | 'repo' | 'source';
+
+export interface MemoryEntry {
+  id: string;
+  rule: string;
+  category: MemorySuggestion['category'];
+  scope: MemoryScope;
+  scopeTargetId?: string;
+  scopeLabel?: string;
+  enabled: boolean;
+  sourceTaskId?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ServiceAlertRecord {
@@ -991,12 +1132,20 @@ export interface ServiceAlertRecord {
   acknowledged: boolean;
   recoveredAt?: string;
   investigateTaskId?: string;
+  /** Correlated deployment within 15 minutes prior to anomaly detection */
+  suspectDeploymentId?: string;
+  suspectTaskId?: string;
+  suspectIssueExternalId?: string;
+  suspectBackupName?: string;
 }
 
 export interface MemorySuggestion {
   id: string;
   rule: string;
   category: 'routing' | 'deploy' | 'code' | 'workflow' | 'general';
+  scope?: MemoryScope;
+  scopeTargetId?: string;
+  scopeLabel?: string;
   reason: string;
   sourceTaskId?: string;
   createdAt: string;
@@ -1021,8 +1170,10 @@ export interface AppConfig {
   services: ServiceAsset[];
   rules: RoutePolicyRule[];
   environments: ProjectEnvProfile[];
-  /** Freeform natural-language preferences & team conventions (CLAUDE.md-style memory) */
+  /** Freeform natural-language preferences & team conventions (CLAUDE.md-style global memory) */
   agentMemory?: string;
+  /** Scoped structured memory entries (global / service / repo / source) */
+  memoryEntries?: MemoryEntry[];
   /** Proactive Agent autonomy features (auto-triage, service watchdog, auto-memory, MCP verify) */
   autonomy: AgentAutonomySettings;
   policy: {
@@ -1058,6 +1209,12 @@ export interface AppConfig {
     defaultMode: DispatchMode;
     maxConcurrent: number;
     defaultWorktreeBase: string;
+    /** Auto-cleanup clean worktrees of finished tasks after N hours (default 72, 0 disables) */
+    worktreeRetentionHours?: number;
+    /** Hard wall-clock timeout per turn in minutes (default 30, 0 disables) */
+    taskTimeoutMinutes?: number;
+    /** Idle heartbeat timeout in minutes without stream/MCP activity (default 12, 0 disables) */
+    idleTimeoutMinutes?: number;
     defaultPromptTemplate: string;
     promptTemplates: PromptTemplateItem[];
     defaultPromptTemplateId: string;
@@ -1100,6 +1257,9 @@ export interface ToastServiceAlertEvent {
   status: 'stopped' | 'degraded';
   summary: string;
   errorHighlight?: string;
+  suspectTaskId?: string;
+  suspectIssueExternalId?: string;
+  suspectBackupName?: string;
 }
 
 export interface ToastPayload {
@@ -1129,12 +1289,15 @@ export type IssueTimelineEventKind =
   | 'triaged'
   | 'dispatched'
   | 'commit_push'
+  | 'branch_integrated'
   | 'deploy'
+  | 'verified'
   | 'rollback'
   | 'approval_request'
   | 'approval_decision'
   | 'resolve'
   | 'assign'
+  | 'reopened'
   | 'park'
   | 'task_finished';
 
@@ -1370,6 +1533,31 @@ export interface AgentiApi {
   dismissServiceAlert: (alertId: string) => Promise<{ ok: boolean }>;
   acceptMemorySuggestion: (suggestionId: string) => Promise<{ ok: boolean }>;
   dismissMemorySuggestion: (suggestionId: string) => Promise<{ ok: boolean }>;
+  integrateTaskBranch: (params: {
+    taskId: string;
+    targetBranch?: string;
+    strategy?: 'merge-to-base' | 'create-pr';
+    push?: boolean;
+    cleanupWorktree?: boolean;
+  }) => Promise<BranchIntegrateResult>;
+  cleanupTaskWorktree: (params: {
+    taskId: string;
+    force?: boolean;
+  }) => Promise<{ ok: boolean; message: string; error?: string }>;
+  escalateTaskToFix: (params: {
+    taskId: string;
+    serviceId?: string;
+  }) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
+  runDeployPlan: (params: {
+    taskId?: string;
+    serviceIds?: string[];
+    skipHealthCheck?: boolean;
+  }) => Promise<DeployPlanRunResult>;
+  searchSimilarCases: (params: {
+    query: string;
+    service?: string;
+    limit?: number;
+  }) => Promise<{ ok: boolean; hits: CaseSearchHit[] }>;
   openPath: (targetPath: string) => Promise<void>;
   openExternal: (url: string) => Promise<void>;
   selectFolder: () => Promise<string | null>;
