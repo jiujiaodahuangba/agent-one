@@ -1,6 +1,6 @@
 # Agent One
 
-> 我的第一个研发交付 Agent（缺陷收单 → AI 自主排查修复 → 自动依赖识别与多技术栈发版校验 → 平台流转闭环）
+> 本地研发交付 Agent 工作台（缺陷收单 → AI 自主排查修复 → 自动依赖识别与多技术栈发版校验 → 平台流转闭环）
 
 Agent One 融合多源缺陷监控、多 AI Coding Agent 调度、多技术栈构建发布引擎（Java/Maven、前端 Vue/React、Node.js、Custom）与**内置本地 MCP Server**，采用「**Agent 自主编排工具 + MCP 策略网关硬门禁 + 永不超时的混合人工审批**」架构。
 
