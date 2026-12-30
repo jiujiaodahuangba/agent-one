@@ -351,3 +351,46 @@ export function ConfirmDialog({
     </ModalShell>
   );
 }
+
+export function SettingsList({
+  grid = false,
+  className = '',
+  children,
+}: {
+  grid?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={`settings-list ${grid ? 'is-grid' : ''} ${className}`.trim()}>
+      {children}
+    </div>
+  );
+}
+
+export function SettingsRow({
+  title,
+  description,
+  icon,
+  control,
+  className = '',
+}: {
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  icon?: React.ReactNode;
+  control: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`settings-row ${className}`.trim()}>
+      <div className="settings-row-text">
+        {icon && <span className="settings-row-icon">{icon}</span>}
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{title}</div>
+          {description && <div className="settings-row-desc">{description}</div>}
+        </div>
+      </div>
+      <div className="settings-row-control">{control}</div>
+    </div>
+  );
+}

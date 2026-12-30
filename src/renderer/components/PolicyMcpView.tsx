@@ -16,7 +16,7 @@ import type {
   McpClientRegistrationStatus,
   SafetyGates,
 } from '../../shared/types';
-import { NoticeBanner, StatusPill, ToggleSwitch } from './UiPrimitives';
+import { NoticeBanner, SettingsList, SettingsRow, StatusPill, ToggleSwitch } from './UiPrimitives';
 
 export function PolicyMcpView({
   snapshot,
@@ -151,174 +151,192 @@ export function PolicyMcpView({
         )}
 
         {/* Global Master Kill Switch & Safety Gates */}
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h3 className="card-title">全局自主交付总开关与硬门禁</h3>
-              <p className="card-desc">
-                所有 MCP 写操作（Git 推送、发版、回滚、缺陷流转）均受此策略网关硬校验保护；关闭总开关时所有规则立即降级为人工审批。
-              </p>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0, whiteSpace: 'nowrap' }}>
-              <span style={{ fontWeight: 650, fontSize: 13 }}>
-                {draft.policy.allowAutonomousExecution ? '允许自主闭环执行' : '已锁定（全人工审批）'}
-              </span>
-              <ToggleSwitch
-                checked={draft.policy.allowAutonomousExecution}
-                onChange={(v) => mutatePolicy({ allowAutonomousExecution: v })}
-              />
-            </div>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div>
+            <h3 className="card-title">全局自主交付与硬门禁</h3>
+            <p className="card-desc">
+              所有 MCP 写操作（Git 推送、发版、回滚、缺陷流转）均受此策略网关硬校验保护
+            </p>
           </div>
 
-          <div className="grid-3">
-            <div className="field">
-              <label className="field-label">默认闭环策略级别</label>
-              <select
-                className="select select-sm"
-                value={draft.policy.defaultAutonomyLevel}
-                onChange={(e) => mutatePolicy({ defaultAutonomyLevel: e.target.value as AutonomyLevel })}
-              >
-                <option value="analyze-only">只读研判 (analyze-only)</option>
-                <option value="approve-before-push">修完待审 (approve-before-push)</option>
-                <option value="approve-before-release">发版前确认 (approve-before-release)</option>
-                <option value="full-auto">全自动闭环 (full-auto)</option>
-              </select>
+          <div className={`settings-master-bar ${draft.policy.allowAutonomousExecution ? '' : 'is-locked'}`}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 650, fontSize: 13.5, color: 'var(--text-primary)' }}>
+                {draft.policy.allowAutonomousExecution ? '允许自主闭环执行' : '已锁定 · 全人工审批模式'}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {draft.policy.allowAutonomousExecution
+                  ? 'Agent 将按下方策略与安全门禁执行自动化交付'
+                  : '总开关已关闭，所有写操作均会暂停并弹出人工审批卡片'}
+              </div>
             </div>
-            <div className="field">
-              <label className="field-label">多服务 / 公共库联动策略</label>
-              <select
-                className="select select-sm"
-                value={draft.policy.gates.multiServiceMode}
-                onChange={(e) =>
-                  mutateGates({
-                    multiServiceMode: e.target.value as SafetyGates['multiServiceMode'],
-                  })
-                }
-              >
-                <option value="require-approval">影响 ≥2 服务或基座库时需人工审批</option>
-                <option value="auto-topo-order">按 Kahn 拓扑顺序自动依次构建发布</option>
-              </select>
-            </div>
-            <div className="field">
-              <label className="field-label">发版健康检查失败策略</label>
-              <select
-                className="select select-sm"
-                value={draft.policy.gates.onDeployFailure}
-                onChange={(e) =>
-                  mutateGates({
-                    onDeployFailure: e.target.value as SafetyGates['onDeployFailure'],
-                  })
-                }
-              >
-                <option value="return-logs-to-agent">返回失败步骤与日志交 AI 自愈</option>
-                <option value="auto-rollback">自动回滚并汇报原因</option>
-                <option value="pause-for-human">暂停等待人工介入</option>
-              </select>
-            </div>
+            <ToggleSwitch
+              checked={draft.policy.allowAutonomousExecution}
+              onChange={(v) => mutatePolicy({ allowAutonomousExecution: v })}
+            />
           </div>
 
-          <div className="grid-3" style={{ marginTop: 12, alignItems: 'end' }}>
-            <div className="field">
-              <label className="field-label">单任务最大发版失败重试次数</label>
-              <input
-                className="input input-sm"
-                type="number"
-                min={0}
-                max={10}
-                value={draft.policy.gates.maxDeployRetriesPerTask}
-                onChange={(e) =>
-                  mutateGates({
-                    maxDeployRetriesPerTask: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
-              />
+          <div className={`settings-master-dim ${draft.policy.allowAutonomousExecution ? '' : 'is-locked'}`}>
+            <div className="settings-section-label">执行策略</div>
+            <div className="grid-3">
+              <div className="field">
+                <label className="field-label">默认闭环策略级别</label>
+                <select
+                  className="select select-sm"
+                  value={draft.policy.defaultAutonomyLevel}
+                  onChange={(e) => mutatePolicy({ defaultAutonomyLevel: e.target.value as AutonomyLevel })}
+                >
+                  <option value="analyze-only">只读研判 (analyze-only)</option>
+                  <option value="approve-before-push">修完待审 (approve-before-push)</option>
+                  <option value="approve-before-release">发版前确认 (approve-before-release)</option>
+                  <option value="full-auto">全自动闭环 (full-auto)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label className="field-label">多服务 / 公共库联动策略</label>
+                <select
+                  className="select select-sm"
+                  value={draft.policy.gates.multiServiceMode}
+                  onChange={(e) =>
+                    mutateGates({
+                      multiServiceMode: e.target.value as SafetyGates['multiServiceMode'],
+                    })
+                  }
+                >
+                  <option value="require-approval">影响 ≥2 服务或基座库时需人工审批</option>
+                  <option value="auto-topo-order">按 Kahn 拓扑顺序自动依次构建发布</option>
+                </select>
+              </div>
+              <div className="field">
+                <label className="field-label">发版健康检查失败策略</label>
+                <select
+                  className="select select-sm"
+                  value={draft.policy.gates.onDeployFailure}
+                  onChange={(e) =>
+                    mutateGates({
+                      onDeployFailure: e.target.value as SafetyGates['onDeployFailure'],
+                    })
+                  }
+                >
+                  <option value="return-logs-to-agent">返回失败步骤与日志交 AI 自愈</option>
+                  <option value="auto-rollback">自动回滚并汇报原因</option>
+                  <option value="pause-for-human">暂停等待人工介入</option>
+                </select>
+              </div>
             </div>
-            <div className="field">
-              <label className="field-label">本地 MCP 端口（0 为随机安全端口）</label>
-              <input
-                className="input input-sm"
-                type="number"
-                min={0}
-                max={65535}
-                value={draft.mcp.preferredPort}
-                onChange={(e) => {
-                  const val = Math.max(0, Number(e.target.value) || 0);
-                  setDraft((prev) => ({ ...prev, mcp: { ...prev.mcp, preferredPort: val } }));
-                  setDirty(true);
-                }}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" style={{ visibility: 'hidden' }}>MCP 开关</label>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  height: 29,
-                  padding: '0 10px',
-                  borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-surface-2)',
-                  whiteSpace: 'nowrap',
-                  gap: 8,
-                }}
-              >
-                <span style={{ fontSize: 12.25 }}>启用内置本地 MCP Server</span>
-                <ToggleSwitch
-                  checked={draft.mcp.enabled}
-                  onChange={(v) => {
-                    setDraft((prev) => ({ ...prev, mcp: { ...prev.mcp, enabled: v } }));
-                    setDirty(true);
-                  }}
+
+            <div className="settings-inline-bar" style={{ marginTop: 10 }}>
+              <label className="settings-inline-item">
+                <span>单任务最大发版失败重试</span>
+                <input
+                  className="input input-sm"
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={draft.policy.gates.maxDeployRetriesPerTask}
+                  onChange={(e) =>
+                    mutateGates({
+                      maxDeployRetriesPerTask: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
                 />
+                <span className="settings-inline-unit">次</span>
               </label>
             </div>
-          </div>
 
-          <div className="grid-2" style={{ marginTop: 12, gap: 10 }}>
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
-              <span style={{ fontSize: 12.5 }}>改动涉及 SQL / DDL / 敏感配置时强制审批</span>
-              <ToggleSwitch
-                checked={draft.policy.gates.requireApprovalOnSqlOrConfig}
-                onChange={(v) => mutateGates({ requireApprovalOnSqlOrConfig: v })}
-              />
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
-              <span style={{ fontSize: 12.5 }}>禁止在未合并 Worktree 分支上直接发版</span>
-              <ToggleSwitch
-                checked={draft.policy.gates.blockUnmergedWorktreeDeploy}
-                onChange={(v) => mutateGates({ blockUnmergedWorktreeDeploy: v })}
-              />
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
-              <span style={{ fontSize: 12.5 }}>允许验证发版通过后自动标记解决 (issue_resolve)</span>
-              <ToggleSwitch
-                checked={draft.policy.gates.allowAutoResolve}
-                onChange={(v) => mutateGates({ allowAutoResolve: v })}
-              />
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
-              <span style={{ fontSize: 12.5 }}>允许按团队分工表自动转派 (issue_assign)</span>
-              <ToggleSwitch
-                checked={draft.policy.gates.allowAutoAssignByRole}
-                onChange={(v) => mutateGates({ allowAutoAssignByRole: v })}
-              />
-            </label>
+            <div className="settings-divider" />
+
+            <div className="grid-2" style={{ gap: 12 }}>
+              <div>
+                <div className="settings-section-label">安全硬门禁</div>
+                <SettingsList>
+                  <SettingsRow
+                    title="SQL / DDL / 敏感配置强制审批"
+                    description="改动涉及数据库脚本或敏感配置时暂停确认"
+                    control={
+                      <ToggleSwitch
+                        checked={draft.policy.gates.requireApprovalOnSqlOrConfig}
+                        onChange={(v) => mutateGates({ requireApprovalOnSqlOrConfig: v })}
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    title="禁止未合并 Worktree 直接发版"
+                    description="拦截尚未合入主分支的临时工作树发布"
+                    control={
+                      <ToggleSwitch
+                        checked={draft.policy.gates.blockUnmergedWorktreeDeploy}
+                        onChange={(v) => mutateGates({ blockUnmergedWorktreeDeploy: v })}
+                      />
+                    }
+                  />
+                </SettingsList>
+              </div>
+
+              <div>
+                <div className="settings-section-label">自动流转权限</div>
+                <SettingsList>
+                  <SettingsRow
+                    title="自动标记缺陷解决"
+                    description="验证发版通过后调用 issue_resolve"
+                    control={
+                      <ToggleSwitch
+                        checked={draft.policy.gates.allowAutoResolve}
+                        onChange={(v) => mutateGates({ allowAutoResolve: v })}
+                      />
+                    }
+                  />
+                  <SettingsRow
+                    title="按团队分工自动转派"
+                    description="命中分工规则时调用 issue_assign"
+                    control={
+                      <ToggleSwitch
+                        checked={draft.policy.gates.allowAutoAssignByRole}
+                        onChange={(v) => mutateGates({ allowAutoAssignByRole: v })}
+                      />
+                    }
+                  />
+                </SettingsList>
+              </div>
+            </div>
           </div>
         </div>
 
         {/* Built-in Local MCP Client Registration Center */}
         <div className="card">
-          <div className="card-header">
-            <div>
+          <div className="card-header" style={{ alignItems: 'center' }}>
+            <div style={{ minWidth: 0 }}>
               <h3 className="card-title">
                 <Plug size={15} style={{ marginRight: 6, verticalAlign: -2 }} />
                 内置本地 MCP Server 与 AI 客户端接入中心
               </h3>
               <p className="card-desc">
-                仅监听本机回环 <span className="mono">{snapshot.status.mcpUrl || '未启动'}</span>（随机 Bearer Token + 拒浏览器 Origin），通过零依赖 stdio 桥接向所有主流 Coding Agent 开放 19 个安全工具。
+                仅监听本机回环 <span className="mono">{snapshot.status.mcpUrl || '未启动'}</span>（随机 Bearer Token + 拒浏览器 Origin），开放 19 个安全工具。
               </p>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+              <label className="settings-inline-item" title="0 为随机安全端口">
+                <span className="settings-inline-unit">端口</span>
+                <input
+                  className="input input-sm"
+                  type="number"
+                  min={0}
+                  max={65535}
+                  value={draft.mcp.preferredPort}
+                  onChange={(e) => {
+                    const val = Math.max(0, Number(e.target.value) || 0);
+                    setDraft((prev) => ({ ...prev, mcp: { ...prev.mcp, preferredPort: val } }));
+                    setDirty(true);
+                  }}
+                />
+              </label>
+              <ToggleSwitch
+                checked={draft.mcp.enabled}
+                onChange={(v) => {
+                  setDraft((prev) => ({ ...prev, mcp: { ...prev.mcp, enabled: v } }));
+                  setDirty(true);
+                }}
+              />
             </div>
           </div>
 
