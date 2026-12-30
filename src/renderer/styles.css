@@ -1999,13 +1999,12 @@ textarea {
   gap: 8px;
 }
 .deploy-stepper-box.is-embedded {
-  margin-top: 10px;
-  padding: 10px 0 2px;
+  margin-top: 8px;
+  padding: 6px 0 2px;
   border: none;
-  border-top: 1px solid var(--border-subtle);
   border-radius: 0;
   background: transparent;
-  gap: 10px;
+  gap: 8px;
 }
 .deploy-stepper-box.is-failed {
   border-color: var(--danger-border);
@@ -2097,14 +2096,15 @@ textarea {
 }
 
 .deploy-step-rail-row {
-  width: 100%;
+  width: calc(100% + 6px);
+  margin: 0 -3px;
   display: flex;
   align-items: center;
 }
 
 .deploy-step-line {
   flex: 1;
-  height: 2px;
+  height: 1.5px;
   background: var(--border-subtle);
   transition: background 0.2s ease;
 }
@@ -2112,7 +2112,7 @@ textarea {
   visibility: hidden;
 }
 .deploy-step-line.is-done {
-  background: var(--success-solid);
+  background: color-mix(in srgb, var(--success-solid) 45%, transparent);
 }
 
 .deploy-step-badge {

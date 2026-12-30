@@ -510,18 +510,6 @@ export function DeployStepper({
         </div>
       )}
 
-      <div className="deploy-stepper-progress" aria-hidden="true">
-        <div
-          className={`deploy-stepper-progress-fill is-${status}`}
-          style={{
-            width: `${Math.min(
-              100,
-              Math.round(((doneCount + (activeStep ? 0.45 : 0)) / Math.max(1, steps.length)) * 100),
-            )}%`,
-          }}
-        />
-      </div>
-
       <div
         className="deploy-stepper-track"
         style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
