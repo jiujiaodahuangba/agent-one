@@ -8,8 +8,10 @@ import {
   PanelLeftOpen,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sun,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { formatPhaseLabel } from '../shared/formatters';
 import { isIssueOpen } from '../shared/issueFilters';
@@ -17,6 +19,7 @@ import type {
   AgentHealthStatus,
   AgentiSnapshot,
   AppConfig,
+  AutonomyLevel,
   ResolvedTheme,
 } from '../shared/types';
 import { AgentHomeView } from './components/AgentHomeView';
@@ -140,6 +143,24 @@ export function App() {
     });
   };
 
+  const handleSwitchTier = async (tier: 'readonly' | 'balanced' | 'auto') => {
+    if (!snapshot) return;
+    const nextAutonomy: AutonomyLevel =
+      tier === 'readonly'
+        ? 'analyze-only'
+        : tier === 'auto'
+          ? 'full-auto'
+          : 'approve-before-release';
+    await handleSaveConfig({
+      ...snapshot.config,
+      policy: {
+        ...snapshot.config.policy,
+        allowAutonomousExecution: tier !== 'readonly',
+        defaultAutonomyLevel: nextAutonomy,
+      },
+    });
+  };
+
   const openIssuesCount = useMemo(() => {
     if (!snapshot) return 0;
     return snapshot.issues.filter((i) => isIssueOpen(i) && !snapshot.parkedIssues[i.key]).length;
@@ -162,10 +183,22 @@ export function App() {
     return snapshot.tasks.find((t) => t.id === selectedTaskId) || null;
   }, [snapshot, selectedTaskId]);
 
+  const currentTier: 'readonly' | 'balanced' | 'auto' = useMemo(() => {
+    if (!snapshot) return 'balanced';
+    if (snapshot.config.policy.defaultAutonomyLevel === 'analyze-only') return 'readonly';
+    if (
+      snapshot.config.policy.defaultAutonomyLevel === 'full-auto' &&
+      snapshot.config.policy.allowAutonomousExecution
+    ) {
+      return 'auto';
+    }
+    return 'balanced';
+  }, [snapshot]);
+
   if (!snapshot) {
     return (
       <div
-        className="app-shell"
+        className="app-frame"
         style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}
       >
         正在唤醒 Agenti...
@@ -174,348 +207,354 @@ export function App() {
   }
 
   const pendingApprovalsCount = snapshot.status.pendingApprovalCount;
+  const isMac = window.agenti.platform === 'darwin';
 
   return (
-    <div className="app-shell">
-      {/* Minimalist Conversational Soft Glass Sidebar */}
-      <aside
-        className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${dragging ? 'dragging-now' : ''}`}
-        style={{ width: sidebarCollapsed ? 66 : sidebarWidth }}
-      >
-        <div className="brand-bar">
-          {sidebarCollapsed ? (
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              style={{ width: 38, height: 38 }}
-              title="展开侧边栏"
-              onClick={toggleSidebarCollapsed}
-            >
-              <PanelLeftOpen size={16} />
-            </button>
-          ) : (
-            <>
-              <div
-                className="brand-title"
-                style={{ cursor: 'pointer' }}
-                onClick={() => setActiveTab('home')}
-              >
-                <span className="brand-logo" aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                    <path
-                      d="M8 1.75L13.5 13.75H10.9L9.65 10.9H6.35L5.1 13.75H2.5L8 1.75ZM7.1 8.85H8.9L8 6.55L7.1 8.85Z"
-                      fill="currentColor"
-                    />
-                  </svg>
-                </span>
-                <span>Agenti</span>
-                <span className="brand-version">Agent</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon"
-                  title="立即同步缺陷"
-                  onClick={() => void window.agenti.checkNow()}
-                >
-                  <RefreshCw size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon"
-                  title="折叠侧边栏"
-                  onClick={toggleSidebarCollapsed}
-                >
-                  <PanelLeftClose size={14} />
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Primary Action: New Agent Conversation */}
-        <div className="nav-section" style={{ paddingBottom: 6 }}>
-          {sidebarCollapsed ? (
-            <button
-              type="button"
-              className="btn btn-primary btn-icon"
-              style={{ width: 42, height: 38, borderRadius: 'var(--radius-sm)' }}
-              title="新建对话"
-              onClick={() => setActiveTab('home')}
-            >
-              <MessageSquarePlus size={16} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ width: '100%', height: 36, borderRadius: 'var(--radius-md)' }}
-              onClick={() => setActiveTab('home')}
-            >
-              <MessageSquarePlus size={15} />
-              <span>新建 Agent 对话</span>
-            </button>
-          )}
-        </div>
-
-        {/* Only 2 Lightweight Awareness Entries (No Config Wall!) */}
-        <div className="nav-section" style={{ paddingTop: 2 }}>
+    <div className="app-frame">
+      {/* Unified Seamless Soft Glass Window Topbar (replaces native OS titlebar) */}
+      <header className={`window-topbar ${isMac ? 'is-mac' : 'is-win'}`}>
+        <div className="topbar-left">
           <button
             type="button"
-            className={`nav-item ${activeTab === 'inbox' ? 'active' : ''}`}
-            title={sidebarCollapsed ? `待办缺陷 (${openIssuesCount})` : undefined}
-            onClick={() => setActiveTab('inbox')}
+            className="topbar-brand no-drag"
+            onClick={() => setActiveTab('home')}
+            title="回到 Agent 对话首页"
           >
-            <Inbox size={16} />
-            {!sidebarCollapsed && (
-              <>
-                <span>待办缺陷</span>
-                <span className={`nav-badge ${openIssuesCount > 0 ? 'accent' : ''}`}>
-                  {openIssuesCount}
-                </span>
-              </>
-            )}
-            {sidebarCollapsed && openIssuesCount > 0 && <span className="rail-dot" />}
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${activeTab === 'setup' ? 'active' : ''}`}
-            title={sidebarCollapsed ? '连接与记忆' : undefined}
-            onClick={() => setActiveTab('setup')}
-          >
-            <KeyRound size={16} />
-            {!sidebarCollapsed && (
-              <>
-                <span>连接与记忆</span>
-                {pendingApprovalsCount > 0 ? (
-                  <span className="nav-badge warn">{pendingApprovalsCount} 待审</span>
-                ) : (
-                  <span className="nav-badge">
-                    {snapshot.config.services.length > 0 ? `${snapshot.config.services.length} 服务` : '引导'}
-                  </span>
-                )}
-              </>
-            )}
-            {sidebarCollapsed && pendingApprovalsCount > 0 && <span className="rail-dot warn" />}
-          </button>
-        </div>
-
-        {/* Unified Conversations & Delivery Threads (Main Sidebar Space!) */}
-        {!sidebarCollapsed ? (
-          <div className="threads-section">
-            <div className="nav-section-label">
-              <span>对话与任务 ({snapshot.tasks.length})</span>
-              {snapshot.tasks.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ height: 22, padding: '0 6px', fontSize: 11 }}
-                  title="清空已结束的历史会话（保留运行中与待审批）"
-                  onClick={() => setConfirmClearTasks(true)}
-                >
-                  <Trash2 size={11} /> 清空
-                </button>
-              )}
-            </div>
-            <div style={{ position: 'relative' }}>
-              <Search
-                size={12}
-                style={{
-                  position: 'absolute',
-                  left: 9,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  color: 'var(--text-muted)',
-                }}
-              />
-              <input
-                className="input input-sm"
-                style={{ paddingLeft: 27, height: 28, fontSize: 12 }}
-                placeholder="搜索历史对话..."
-                value={threadSearch}
-                onChange={(e) => setThreadSearch(e.target.value)}
-              />
-            </div>
-            <div className="thread-list">
-              {filteredTasks.length === 0 ? (
-                <div style={{ padding: '18px 8px', textAlign: 'center', fontSize: 11.5, color: 'var(--text-muted)' }}>
-                  暂无对话记录，点击上方「新建 Agent 对话」开始
-                </div>
-              ) : (
-                filteredTasks.map((t) => {
-                  const isSelected = activeTab === 'thread' && selectedTaskId === t.id;
-                  const isChat = t.issueKey.startsWith('chat:');
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`thread-row ${isSelected ? 'active' : ''}`}
-                      onClick={() => {
-                        setSelectedTaskId(t.id);
-                        setActiveTab('thread');
-                      }}
-                    >
-                      <span className={`thread-dot ${t.status}`} />
-                      <div className="thread-row-body">
-                        <div className="thread-row-title">
-                          {isChat ? t.issueTitle : `#${t.externalId} ${t.issueTitle}`}
-                        </div>
-                        <div className="thread-row-meta">
-                          <span>{t.agentName}</span>
-                          <span>· {formatPhaseLabel(t.phase)}</span>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        ) : (
-          <div style={{ flex: 1 }} />
-        )}
-
-        {/* Slim Footer */}
-        <div className="sidebar-footer">
-          {!sidebarCollapsed ? (
-            <div className="status-mini-row">
-              <span
-                style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
-                onClick={() => void window.agenti.toggleMonitor(!snapshot.status.running)}
-                title="点击切换后台定时监控"
-              >
-                <span className={`status-dot-inline ${snapshot.status.running ? 'ok' : 'off'}`} />
-                {snapshot.status.running ? '监控中' : '监控暂停'}
-              </span>
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontWeight: 600,
-                  color: snapshot.status.mcpListening ? 'var(--success)' : 'var(--text-muted)',
-                }}
-                title={snapshot.status.mcpUrl || 'MCP 未启动'}
-              >
-                <span
-                  className={`status-dot-inline ${snapshot.status.mcpListening ? 'ok' : 'off'}`}
-                  style={{ marginRight: 0 }}
+            <span className="brand-logo" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M8 1.75L13.5 13.75H10.9L9.65 10.9H6.35L5.1 13.75H2.5L8 1.75ZM7.1 8.85H8.9L8 6.55L7.1 8.85Z"
+                  fill="currentColor"
                 />
-                {snapshot.status.mcpListening ? 'MCP' : 'OFF'}
-              </span>
+              </svg>
+            </span>
+            <span className="topbar-brand-name">Agenti</span>
+          </button>
+
+          <button
+            type="button"
+            className="topbar-icon-btn no-drag"
+            title={sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'}
+            onClick={toggleSidebarCollapsed}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          </button>
+
+          <button
+            type="button"
+            className="topbar-icon-btn no-drag"
+            title="立即同步全部缺陷来源"
+            onClick={() => void window.agenti.checkNow()}
+          >
+            <RefreshCw size={14} className={snapshot.status.checking ? 'spin' : ''} />
+          </button>
+        </div>
+
+        {/* Center: Live Telemetry & 3-Tier Autonomy Switch */}
+        <div className="topbar-center">
+          <div className="topbar-tabs no-drag" title="全局 Agent 放权边界">
+            <button
+              type="button"
+              className={`topbar-tab-btn ${currentTier === 'readonly' ? 'active' : ''}`}
+              onClick={() => void handleSwitchTier('readonly')}
+            >
+              只研判
+            </button>
+            <button
+              type="button"
+              className={`topbar-tab-btn ${currentTier === 'balanced' ? 'active' : ''}`}
+              onClick={() => void handleSwitchTier('balanced')}
+            >
+              <ShieldCheck size={12} /> 发版前问我
+            </button>
+            <button
+              type="button"
+              className={`topbar-tab-btn ${currentTier === 'auto' ? 'active' : ''}`}
+              onClick={() => void handleSwitchTier('auto')}
+            >
+              <Zap size={12} /> 全自动
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Ambient Status Capsule & Theme Switch (leaves clean clearance for Win11 _ □ ×) */}
+        <div className="topbar-right">
+          <button
+            type="button"
+            className="topbar-pill no-drag"
+            onClick={() => void window.agenti.toggleMonitor(!snapshot.status.running)}
+            title="点击切换后台定时监控"
+          >
+            <span className={`status-dot-inline ${snapshot.status.running ? 'ok' : 'off'}`} style={{ marginRight: 0 }} />
+            <span>{snapshot.status.running ? '监控中' : '监控暂停'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="topbar-pill no-drag"
+            onClick={() => setActiveTab('setup')}
+            title={snapshot.status.mcpUrl || '点击管理 MCP 与服务连接'}
+          >
+            <span
+              className={`status-dot-inline ${snapshot.status.mcpListening ? 'ok' : 'off'}`}
+              style={{ marginRight: 0 }}
+            />
+            <span>
+              {snapshot.status.mcpListening ? 'MCP' : 'MCP 离线'}
+              {snapshot.config.services.length > 0 ? ` · ${snapshot.config.services.length} 服务` : ''}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="topbar-icon-btn no-drag"
+            title={theme === 'dark' ? '切换浅色软玻璃' : '切换深色软玻璃'}
+            onClick={() => void handleQuickToggleTheme()}
+          >
+            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+        </div>
+      </header>
+
+      {/* Floating Soft Glass Workspace Below Topbar */}
+      <div className="app-shell">
+        {/* Minimalist Conversational Soft Glass Sidebar */}
+        <aside
+          className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${dragging ? 'dragging-now' : ''}`}
+          style={{ width: sidebarCollapsed ? 64 : sidebarWidth }}
+        >
+          {/* Primary Action: New Agent Conversation */}
+          <div className="nav-section" style={{ paddingTop: 10, paddingBottom: 6 }}>
+            {sidebarCollapsed ? (
               <button
                 type="button"
-                className="btn btn-ghost btn-icon"
-                style={{ width: 24, height: 24 }}
-                title={theme === 'dark' ? '切换浅色软玻璃' : '切换深色软玻璃'}
-                onClick={() => void handleQuickToggleTheme()}
+                className="btn btn-primary btn-icon"
+                style={{ width: 42, height: 38, borderRadius: 'var(--radius-sm)' }}
+                title="新建对话"
+                onClick={() => setActiveTab('home')}
               >
-                {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+                <MessageSquarePlus size={16} />
               </button>
-            </div>
-          ) : (
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ width: '100%', height: 36, borderRadius: 'var(--radius-md)' }}
+                onClick={() => setActiveTab('home')}
+              >
+                <MessageSquarePlus size={15} />
+                <span>新建 Agent 对话</span>
+              </button>
+            )}
+          </div>
+
+          {/* Only 2 Lightweight Awareness Entries */}
+          <div className="nav-section" style={{ paddingTop: 2 }}>
             <button
               type="button"
-              className="nav-item"
-              title={theme === 'dark' ? '切换浅色软玻璃' : '切换深色软玻璃'}
-              onClick={() => void handleQuickToggleTheme()}
+              className={`nav-item ${activeTab === 'inbox' ? 'active' : ''}`}
+              title={sidebarCollapsed ? `待办缺陷 (${openIssuesCount})` : undefined}
+              onClick={() => setActiveTab('inbox')}
             >
-              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+              <Inbox size={16} />
+              {!sidebarCollapsed && (
+                <>
+                  <span>待办缺陷</span>
+                  <span className={`nav-badge ${openIssuesCount > 0 ? 'accent' : ''}`}>
+                    {openIssuesCount}
+                  </span>
+                </>
+              )}
+              {sidebarCollapsed && openIssuesCount > 0 && <span className="rail-dot" />}
             </button>
+
+            <button
+              type="button"
+              className={`nav-item ${activeTab === 'setup' ? 'active' : ''}`}
+              title={sidebarCollapsed ? '连接与记忆' : undefined}
+              onClick={() => setActiveTab('setup')}
+            >
+              <KeyRound size={16} />
+              {!sidebarCollapsed && (
+                <>
+                  <span>连接与记忆</span>
+                  {pendingApprovalsCount > 0 ? (
+                    <span className="nav-badge warn">{pendingApprovalsCount} 待审</span>
+                  ) : (
+                    <span className="nav-badge">
+                      {snapshot.config.services.length > 0 ? `${snapshot.config.services.length} 服务` : '引导'}
+                    </span>
+                  )}
+                </>
+              )}
+              {sidebarCollapsed && pendingApprovalsCount > 0 && <span className="rail-dot warn" />}
+            </button>
+          </div>
+
+          {/* Unified Conversations & Delivery Threads */}
+          {!sidebarCollapsed ? (
+            <div className="threads-section">
+              <div className="nav-section-label">
+                <span>对话与任务 ({snapshot.tasks.length})</span>
+                {snapshot.tasks.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                    title="清空已结束的历史会话（保留运行中与待审批）"
+                    onClick={() => setConfirmClearTasks(true)}
+                  >
+                    <Trash2 size={11} /> 清空
+                  </button>
+                )}
+              </div>
+              <div style={{ position: 'relative' }}>
+                <Search
+                  size={12}
+                  style={{
+                    position: 'absolute',
+                    left: 9,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    color: 'var(--text-muted)',
+                  }}
+                />
+                <input
+                  className="input input-sm"
+                  style={{ paddingLeft: 27, height: 28, fontSize: 12 }}
+                  placeholder="搜索历史对话..."
+                  value={threadSearch}
+                  onChange={(e) => setThreadSearch(e.target.value)}
+                />
+              </div>
+              <div className="thread-list">
+                {filteredTasks.length === 0 ? (
+                  <div style={{ padding: '18px 8px', textAlign: 'center', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    暂无对话记录，点击上方「新建 Agent 对话」开始
+                  </div>
+                ) : (
+                  filteredTasks.map((t) => {
+                    const isSelected = activeTab === 'thread' && selectedTaskId === t.id;
+                    const isChat = t.issueKey.startsWith('chat:');
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`thread-row ${isSelected ? 'active' : ''}`}
+                        onClick={() => {
+                          setSelectedTaskId(t.id);
+                          setActiveTab('thread');
+                        }}
+                      >
+                        <span className={`thread-dot ${t.status}`} />
+                        <div className="thread-row-body">
+                          <div className="thread-row-title">
+                            {isChat ? t.issueTitle : `#${t.externalId} ${t.issueTitle}`}
+                          </div>
+                          <div className="thread-row-meta">
+                            <span>{t.agentName}</span>
+                            <span>· {formatPhaseLabel(t.phase)}</span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : (
+            <div style={{ flex: 1 }} />
           )}
-        </div>
-      </aside>
+        </aside>
 
-      {/* Floating Splitter Gap */}
-      {!sidebarCollapsed ? (
-        <div
-          className={`sidebar-resizer ${dragging ? 'dragging' : ''}`}
-          title="拖拽调整侧边栏宽度（双击恢复默认）"
-          onMouseDown={() => {
-            draggingRef.current = true;
-            setDragging(true);
-          }}
-          onDoubleClick={() => {
-            setSidebarWidth(262);
-            localStorage.setItem('agenti-sidebar-w', '262');
-          }}
-        />
-      ) : (
-        <div style={{ width: 10, flexShrink: 0 }} />
-      )}
+        {/* Floating Splitter Gap */}
+        {!sidebarCollapsed ? (
+          <div
+            className={`sidebar-resizer ${dragging ? 'dragging' : ''}`}
+            title="拖拽调整侧边栏宽度（双击恢复默认）"
+            onMouseDown={() => {
+              draggingRef.current = true;
+              setDragging(true);
+            }}
+            onDoubleClick={() => {
+              setSidebarWidth(262);
+              localStorage.setItem('agenti-sidebar-w', '262');
+            }}
+          />
+        ) : (
+          <div style={{ width: 10, flexShrink: 0 }} />
+        )}
 
-      {/* Floating Soft Glass Main Canvas */}
-      <main className="main-pane">
-        {activeTab === 'home' && (
-          <AgentHomeView
-            snapshot={snapshot}
-            agentHealthMap={agentHealthMap}
-            onSaveConfig={handleSaveConfig}
-            onOpenTask={(tid) => {
-              setSelectedTaskId(tid);
-              setActiveTab('thread');
-            }}
-            onOpenInbox={(issueKey) => {
-              if (issueKey) setSelectedIssueKey(issueKey);
-              setActiveTab('inbox');
-            }}
-            onOpenSetup={() => setActiveTab('setup')}
-          />
-        )}
-        {activeTab === 'inbox' && (
-          <InboxView
-            snapshot={snapshot}
-            selectedIssueKey={selectedIssueKey}
-            onSelectIssueKey={setSelectedIssueKey}
-            onOpenTask={(tid) => {
-              setSelectedTaskId(tid);
-              setActiveTab('thread');
-            }}
-            onNavigate={() => setActiveTab('setup')}
-          />
-        )}
-        {activeTab === 'setup' && (
-          <AgentSetupView
-            snapshot={snapshot}
-            agentHealthMap={agentHealthMap}
-            checkingHealth={checkingHealth}
-            onRefreshHealth={refreshAgentsHealth}
-            onSaveConfig={handleSaveConfig}
-            onOpenTask={(tid) => {
-              setSelectedTaskId(tid);
-              setActiveTab('thread');
-            }}
-          />
-        )}
-        {activeTab === 'thread' && activeTask && (
-          <ThreadView
-            snapshot={snapshot}
-            task={activeTask}
-            agentHealthMap={agentHealthMap}
-            onDeleted={() => {
-              setSelectedTaskId(null);
-              setActiveTab('home');
-            }}
-          />
-        )}
-        {activeTab === 'thread' && !activeTask && (
-          <AgentHomeView
-            snapshot={snapshot}
-            agentHealthMap={agentHealthMap}
-            onSaveConfig={handleSaveConfig}
-            onOpenTask={(tid) => {
-              setSelectedTaskId(tid);
-              setActiveTab('thread');
-            }}
-            onOpenInbox={(issueKey) => {
-              if (issueKey) setSelectedIssueKey(issueKey);
-              setActiveTab('inbox');
-            }}
-            onOpenSetup={() => setActiveTab('setup')}
-          />
-        )}
-      </main>
+        {/* Floating Soft Glass Main Canvas */}
+        <main className="main-pane">
+          {activeTab === 'home' && (
+            <AgentHomeView
+              snapshot={snapshot}
+              agentHealthMap={agentHealthMap}
+              onOpenTask={(tid) => {
+                setSelectedTaskId(tid);
+                setActiveTab('thread');
+              }}
+              onOpenInbox={(issueKey) => {
+                if (issueKey) setSelectedIssueKey(issueKey);
+                setActiveTab('inbox');
+              }}
+              onOpenSetup={() => setActiveTab('setup')}
+            />
+          )}
+          {activeTab === 'inbox' && (
+            <InboxView
+              snapshot={snapshot}
+              selectedIssueKey={selectedIssueKey}
+              onSelectIssueKey={setSelectedIssueKey}
+              onOpenTask={(tid) => {
+                setSelectedTaskId(tid);
+                setActiveTab('thread');
+              }}
+              onNavigate={() => setActiveTab('setup')}
+            />
+          )}
+          {activeTab === 'setup' && (
+            <AgentSetupView
+              snapshot={snapshot}
+              agentHealthMap={agentHealthMap}
+              checkingHealth={checkingHealth}
+              onRefreshHealth={refreshAgentsHealth}
+              onSaveConfig={handleSaveConfig}
+              onOpenTask={(tid) => {
+                setSelectedTaskId(tid);
+                setActiveTab('thread');
+              }}
+            />
+          )}
+          {activeTab === 'thread' && activeTask && (
+            <ThreadView
+              snapshot={snapshot}
+              task={activeTask}
+              agentHealthMap={agentHealthMap}
+              onDeleted={() => {
+                setSelectedTaskId(null);
+                setActiveTab('home');
+              }}
+            />
+          )}
+          {activeTab === 'thread' && !activeTask && (
+            <AgentHomeView
+              snapshot={snapshot}
+              agentHealthMap={agentHealthMap}
+              onOpenTask={(tid) => {
+                setSelectedTaskId(tid);
+                setActiveTab('thread');
+              }}
+              onOpenInbox={(issueKey) => {
+                if (issueKey) setSelectedIssueKey(issueKey);
+                setActiveTab('inbox');
+              }}
+              onOpenSetup={() => setActiveTab('setup')}
+            />
+          )}
+        </main>
+      </div>
 
       {confirmClearTasks && (
         <ConfirmDialog

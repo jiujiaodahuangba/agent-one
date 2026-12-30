@@ -12,19 +12,15 @@ import {
   Rocket,
   Send,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Wrench,
   XCircle,
-  Zap,
 } from 'lucide-react';
 import { isIssueOpen } from '../../shared/issueFilters';
 import type {
   AgentConfig,
   AgentHealthStatus,
   AgentiSnapshot,
-  AppConfig,
-  AutonomyLevel,
   DispatchMode,
 } from '../../shared/types';
 import { NoticeBanner, StatusPill } from './UiPrimitives';
@@ -55,19 +51,17 @@ const QUICK_PROMPTS = [
 export function AgentHomeView({
   snapshot,
   agentHealthMap,
-  onSaveConfig,
   onOpenTask,
   onOpenInbox,
   onOpenSetup,
 }: {
   snapshot: AgentiSnapshot;
   agentHealthMap: Record<string, AgentHealthStatus>;
-  onSaveConfig: (next: AppConfig) => Promise<boolean>;
   onOpenTask: (taskId: string) => void;
   onOpenInbox: (issueKey?: string) => void;
   onOpenSetup: () => void;
 }) {
-  const { config, issues, parkedIssues, approvals, status } = snapshot;
+  const { config, issues, parkedIssues, approvals } = snapshot;
 
   const availableAgents = useMemo(() => {
     return config.agents.filter((a) => a.enabled);
@@ -107,31 +101,6 @@ export function AgentHomeView({
     () => approvals.filter((a) => a.status === 'pending'),
     [approvals],
   );
-
-  const currentTier: 'readonly' | 'balanced' | 'auto' = useMemo(() => {
-    if (config.policy.defaultAutonomyLevel === 'analyze-only') return 'readonly';
-    if (config.policy.defaultAutonomyLevel === 'full-auto' && config.policy.allowAutonomousExecution) {
-      return 'auto';
-    }
-    return 'balanced';
-  }, [config.policy]);
-
-  const handleSwitchTier = async (tier: 'readonly' | 'balanced' | 'auto') => {
-    const nextAutonomy: AutonomyLevel =
-      tier === 'readonly'
-        ? 'analyze-only'
-        : tier === 'auto'
-          ? 'full-auto'
-          : 'approve-before-release';
-    await onSaveConfig({
-      ...config,
-      policy: {
-        ...config.policy,
-        allowAutonomousExecution: tier !== 'readonly',
-        defaultAutonomyLevel: nextAutonomy,
-      },
-    });
-  };
 
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? prompt).trim();
@@ -220,53 +189,6 @@ export function AgentHomeView({
 
   return (
     <div className="agent-home-layout">
-      {/* Slim Ambient Status Header */}
-      <div className="view-header">
-        <div className="view-header-title">
-          <Sparkles size={17} />
-          <h1>Agenti</h1>
-          <StatusPill tone={status.mcpListening ? 'success' : 'neutral'}>
-            {status.mcpListening ? 'MCP 19 工具就绪' : 'MCP 未启动'}
-          </StatusPill>
-          {config.services.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              style={{ height: 24, padding: '0 8px', fontSize: 11.5 }}
-              onClick={onOpenSetup}
-            >
-              已认知 {config.services.length} 个服务
-            </button>
-          )}
-        </div>
-
-        <div className="view-header-actions">
-          <div className="tabs" title="切换 Agent 放权边界">
-            <button
-              type="button"
-              className={`tab-btn ${currentTier === 'readonly' ? 'active' : ''}`}
-              onClick={() => void handleSwitchTier('readonly')}
-            >
-              只研判
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${currentTier === 'balanced' ? 'active' : ''}`}
-              onClick={() => void handleSwitchTier('balanced')}
-            >
-              <ShieldCheck size={12} /> 发版前问我
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${currentTier === 'auto' ? 'active' : ''}`}
-              onClick={() => void handleSwitchTier('auto')}
-            >
-              <Zap size={12} /> 全自动
-            </button>
-          </div>
-        </div>
-      </div>
-
       {/* Centered Conversational Canvas */}
       <div className="agent-home-scroll">
         <div className="agent-home-inner">

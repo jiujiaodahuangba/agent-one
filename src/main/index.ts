@@ -187,14 +187,32 @@ function resolveTheme(mode: AppConfig['app']['theme']): ResolvedTheme {
   return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
 }
 
+const TITLEBAR_HEIGHT = 44;
+
+function getTitleBarOverlay(isDark: boolean): Electron.TitleBarOverlayOptions {
+  return {
+    color: '#00000000',
+    symbolColor: isDark ? '#e2e8f0' : '#0f172a',
+    height: TITLEBAR_HEIGHT,
+  };
+}
+
 function broadcastTheme(applyThemeSource = false): void {
   const mode = store?.getConfig().app.theme || 'system';
   if (applyThemeSource && (mode === 'light' || mode === 'dark' || mode === 'system')) {
     nativeTheme.themeSource = mode;
   }
   const resolved = resolveTheme(mode);
+  const isDark = resolved === 'dark';
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setBackgroundColor(resolved === 'dark' ? '#09090b' : '#ffffff');
+    mainWindow.setBackgroundColor(isDark ? '#090d16' : '#edf2fa');
+    if (process.platform !== 'darwin' && typeof mainWindow.setTitleBarOverlay === 'function') {
+      try {
+        mainWindow.setTitleBarOverlay(getTitleBarOverlay(isDark));
+      } catch {
+        // ignore if unsupported
+      }
+    }
     mainWindow.webContents.send('agenti:themeUpdated', resolved);
   }
   toastManager.updateTheme(resolved);
@@ -222,6 +240,8 @@ function createMainWindow(): BrowserWindow {
     minWidth: 1020,
     minHeight: 660,
     title: 'Agenti',
+    titleBarStyle: 'hidden',
+    ...(process.platform !== 'darwin' ? { titleBarOverlay: getTitleBarOverlay(isDark) } : {}),
     autoHideMenuBar: process.platform !== 'darwin',
     ...(iconFile ? { icon: iconFile } : {}),
     backgroundColor: isDark ? '#090d16' : '#edf2fa',
