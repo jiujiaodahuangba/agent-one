@@ -836,15 +836,22 @@ function registerIpcHandlers(): void {
   );
 }
 
+// Set name & userData BEFORE requestSingleInstanceLock() so Electron creates its lockfile
+// inside %APPDATA%\Agent One instead of creating/locking the legacy %APPDATA%\Agenti folder.
+app.setName('Agent One');
+const useCustomUserDataFlag = smokeExitMs > 0 || app.commandLine.hasSwitch('user-data-dir');
+const appDataDir = app.getPath('appData');
+const nextUserDir = path.join(appDataDir, 'Agent One');
+const legacyUserDir = path.join(appDataDir, 'Agenti');
+if (!useCustomUserDataFlag) {
+  app.setPath('userData', nextUserDir);
+}
+
 const gotLock = smokeExitMs > 0 ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.setName('Agent One');
-  if (smokeExitMs <= 0 && !app.commandLine.hasSwitch('user-data-dir')) {
-    const appDataDir = app.getPath('appData');
-    const nextUserDir = path.join(appDataDir, 'Agent One');
-    const legacyUserDir = path.join(appDataDir, 'Agenti');
+  if (!useCustomUserDataFlag) {
     try {
       const targetData = path.join(nextUserDir, 'agent-one-data.json');
       const legacyData = path.join(legacyUserDir, 'agenti-data.json');
@@ -871,7 +878,6 @@ if (!gotLock) {
     } catch {
       // Non-fatal: keep legacy %APPDATA%/Agenti untouched as backup
     }
-    app.setPath('userData', nextUserDir);
   }
   if (smokeExitMs <= 0) {
     app.on('second-instance', () => showAndFocusMainWindow());
