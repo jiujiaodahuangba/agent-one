@@ -363,94 +363,70 @@ export function PolicyMcpView({
             </div>
           </div>
 
-          <div className="grid-2">
+          <div className="mcp-client-list">
             {visibleClients.map((c) => {
               const snippetOpen = Boolean(expandedSnippets[c.client]);
               return (
-                <div
-                  key={c.client}
-                  style={{
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 9,
-                    padding: 12,
-                    background: 'var(--glass-sidebar)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <strong>{c.label}</strong>
-                    <StatusPill tone={c.registered ? 'success' : 'neutral'}>
-                      {c.registered ? (
-                        <>
-                          <CheckCircle2 size={11} /> 已注册
-                        </>
-                      ) : (
-                        '未写入配置'
+                <div key={c.client} className={`mcp-client-item ${snippetOpen ? 'is-open' : ''}`}>
+                  <div className="mcp-client-row">
+                    <div className="mcp-client-info">
+                      <div className="mcp-client-title-row">
+                        <strong className="mcp-client-name">{c.label}</strong>
+                        <StatusPill tone={c.registered ? 'success' : 'neutral'}>
+                          {c.registered ? (
+                            <>
+                              <CheckCircle2 size={11} /> 已注册
+                            </>
+                          ) : (
+                            '未写入配置'
+                          )}
+                        </StatusPill>
+                      </div>
+                      {c.note && <div className="mcp-client-note">{c.note}</div>}
+                    </div>
+                    <div className="mcp-client-actions">
+                      {c.client !== 't3' && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={async () => {
+                            const res = await window.agenti.registerMcpClient(c.client);
+                            if (res.statuses) setClients(res.statuses);
+                            setNotice({ tone: res.ok ? 'success' : 'error', text: res.message });
+                          }}
+                        >
+                          一键写入配置
+                        </button>
                       )}
-                    </StatusPill>
-                  </div>
-                  {c.note && <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>{c.note}</div>}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 'auto' }}>
-                    {c.client !== 't3' && (
                       <button
                         type="button"
-                        className="btn btn-sm btn-primary"
-                        onClick={async () => {
-                          const res = await window.agenti.registerMcpClient(c.client);
-                          if (res.statuses) setClients(res.statuses);
-                          setNotice({ tone: res.ok ? 'success' : 'error', text: res.message });
+                        className="btn btn-sm"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(c.snippet);
+                          setCopiedClient(c.client);
+                          setTimeout(() => setCopiedClient(''), 1600);
                         }}
                       >
-                        一键写入配置
+                        {copiedClient === c.client ? <Check size={12} /> : <Copy size={12} />}
+                        {copiedClient === c.client ? '已复制' : '复制片段'}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(c.snippet);
-                        setCopiedClient(c.client);
-                        setTimeout(() => setCopiedClient(''), 1600);
-                      }}
-                    >
-                      {copiedClient === c.client ? <Check size={12} /> : <Copy size={12} />}
-                      {copiedClient === c.client ? '已复制' : '复制片段'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      style={{ marginLeft: 'auto' }}
-                      onClick={() =>
-                        setExpandedSnippets((prev) => ({ ...prev, [c.client]: !snippetOpen }))
-                      }
-                    >
-                      <Code2 size={12} />
-                      <span>{snippetOpen ? '收起配置' : '查看配置'}</span>
-                      {snippetOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                    </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() =>
+                          setExpandedSnippets((prev) => ({ ...prev, [c.client]: !snippetOpen }))
+                        }
+                      >
+                        <Code2 size={12} />
+                        <span>{snippetOpen ? '收起配置' : '查看配置'}</span>
+                        {snippetOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                      </button>
+                    </div>
                   </div>
                   {snippetOpen && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      {c.configPath && (
-                        <div className="mono" style={{ fontSize: 10.75, color: 'var(--text-muted)' }}>
-                          {c.configPath}
-                        </div>
-                      )}
-                      <pre
-                        className="mono"
-                        style={{
-                          margin: 0,
-                          padding: 8,
-                          borderRadius: 6,
-                          background: 'var(--bg-code)',
-                          fontSize: 11.25,
-                          overflowX: 'auto',
-                        }}
-                      >
-                        {c.snippet}
-                      </pre>
+                    <div className="mcp-client-snippet">
+                      {c.configPath && <div className="mono mcp-client-path">{c.configPath}</div>}
+                      <pre className="mono mcp-client-code">{c.snippet}</pre>
                     </div>
                   )}
                 </div>
