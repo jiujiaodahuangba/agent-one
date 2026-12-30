@@ -123,6 +123,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       label: 'Claude Code',
       configPath: claudeConfig,
       registered: checkJsonHasAgenti(claudeConfig),
+      installed: fs.existsSync(claudeConfig) || fs.existsSync(path.join(home, '.claude')),
       snippet: jsonSnippet,
       note: 'Agenti 调度 Claude Code 时亦会自动注入 --mcp-config，无需额外配置即可使用',
     },
@@ -131,6 +132,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       label: 'OpenAI Codex',
       configPath: codexConfig,
       registered: checkTomlHasAgenti(codexConfig),
+      installed: fs.existsSync(path.dirname(codexConfig)),
       snippet: codexSnippet,
       note: '注册后可在 Codex 终端与 Agenti 线程中自动发现 agenti MCP 工具',
     },
@@ -138,6 +140,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       client: 't3',
       label: 'T3 Code',
       registered: false,
+      installed: fs.existsSync(path.join(home, '.t3')),
       snippet: jsonSnippet,
       note: '在 T3 Code 设置或通过 t3_mcp_server_update 注册 stdio MCP Server',
     },
@@ -146,6 +149,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       label: 'Antigravity',
       configPath: agyConfig,
       registered: checkJsonHasAgenti(agyConfig),
+      installed: fs.existsSync(path.dirname(agyConfig)),
       snippet: jsonSnippet,
     },
     {
@@ -153,6 +157,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       label: 'CodeBuddy CLI',
       configPath: codebuddyConfig,
       registered: checkJsonHasAgenti(codebuddyConfig),
+      installed: fs.existsSync(path.dirname(codebuddyConfig)),
       snippet: jsonSnippet,
     },
     {
@@ -160,6 +165,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       label: 'Cursor',
       configPath: cursorConfig,
       registered: checkJsonHasAgenti(cursorConfig),
+      installed: fs.existsSync(path.dirname(cursorConfig)),
       snippet: jsonSnippet,
     },
   ];

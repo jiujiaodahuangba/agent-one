@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Code2,
   Copy,
   Plug,
   Save,
@@ -32,6 +35,8 @@ export function PolicyMcpView({
   const [saving, setSaving] = useState(false);
   const [clients, setClients] = useState<McpClientRegistrationStatus[]>([]);
   const [copiedClient, setCopiedClient] = useState('');
+  const [expandedSnippets, setExpandedSnippets] = useState<Record<string, boolean>>({});
+  const [showAllClients, setShowAllClients] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -69,6 +74,25 @@ export function PolicyMcpView({
   };
 
   const pendingApprovals = snapshot.approvals.filter((a) => a.status === 'pending');
+
+  const retainedAgentKinds = useMemo(
+    () => new Set(snapshot.config.agents.map((a) => a.kind)),
+    [snapshot.config.agents],
+  );
+
+  const defaultVisibleClients = useMemo(
+    () =>
+      clients.filter(
+        (c) =>
+          retainedAgentKinds.has(c.client as AppConfig['agents'][number]['kind']) ||
+          c.registered ||
+          (c.client === 'cursor' && Boolean(c.installed)),
+      ),
+    [clients, retainedAgentKinds],
+  );
+
+  const hiddenCount = Math.max(0, clients.length - defaultVisibleClients.length);
+  const visibleClients = showAllClients ? clients : defaultVisibleClients;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
@@ -340,75 +364,111 @@ export function PolicyMcpView({
           </div>
 
           <div className="grid-2">
-            {clients.map((c) => (
-              <div
-                key={c.client}
-                style={{
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 9,
-                  padding: 12,
-                  background: 'var(--bg-surface-2)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <strong>{c.label}</strong>
-                  <StatusPill tone={c.registered ? 'success' : 'neutral'}>
-                    {c.registered ? (
-                      <>
-                        <CheckCircle2 size={11} /> 已注册
-                      </>
-                    ) : (
-                      '未写入配置'
-                    )}
-                  </StatusPill>
-                </div>
-                {c.note && <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{c.note}</div>}
-                <pre
-                  className="mono"
+            {visibleClients.map((c) => {
+              const snippetOpen = Boolean(expandedSnippets[c.client]);
+              return (
+                <div
+                  key={c.client}
                   style={{
-                    margin: 0,
-                    padding: 8,
-                    borderRadius: 6,
-                    background: 'var(--bg-code)',
-                    fontSize: 11.5,
-                    overflowX: 'auto',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 9,
+                    padding: 12,
+                    background: 'var(--glass-sidebar)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
                   }}
                 >
-                  {c.snippet}
-                </pre>
-                <div style={{ display: 'flex', gap: 6, marginTop: 'auto' }}>
-                  {c.client !== 't3' && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <strong>{c.label}</strong>
+                    <StatusPill tone={c.registered ? 'success' : 'neutral'}>
+                      {c.registered ? (
+                        <>
+                          <CheckCircle2 size={11} /> 已注册
+                        </>
+                      ) : (
+                        '未写入配置'
+                      )}
+                    </StatusPill>
+                  </div>
+                  {c.note && <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>{c.note}</div>}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 'auto' }}>
+                    {c.client !== 't3' && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={async () => {
+                          const res = await window.agenti.registerMcpClient(c.client);
+                          if (res.statuses) setClients(res.statuses);
+                          setNotice({ tone: res.ok ? 'success' : 'error', text: res.message });
+                        }}
+                      >
+                        一键写入配置
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={async () => {
-                        const res = await window.agenti.registerMcpClient(c.client);
-                        if (res.statuses) setClients(res.statuses);
-                        setNotice({ tone: res.ok ? 'success' : 'error', text: res.message });
+                      className="btn btn-sm"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(c.snippet);
+                        setCopiedClient(c.client);
+                        setTimeout(() => setCopiedClient(''), 1600);
                       }}
                     >
-                      一键写入配置
+                      {copiedClient === c.client ? <Check size={12} /> : <Copy size={12} />}
+                      {copiedClient === c.client ? '已复制' : '复制片段'}
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ marginLeft: 'auto' }}
+                      onClick={() =>
+                        setExpandedSnippets((prev) => ({ ...prev, [c.client]: !snippetOpen }))
+                      }
+                    >
+                      <Code2 size={12} />
+                      <span>{snippetOpen ? '收起配置' : '查看配置'}</span>
+                      {snippetOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    </button>
+                  </div>
+                  {snippetOpen && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {c.configPath && (
+                        <div className="mono" style={{ fontSize: 10.75, color: 'var(--text-muted)' }}>
+                          {c.configPath}
+                        </div>
+                      )}
+                      <pre
+                        className="mono"
+                        style={{
+                          margin: 0,
+                          padding: 8,
+                          borderRadius: 6,
+                          background: 'var(--bg-code)',
+                          fontSize: 11.25,
+                          overflowX: 'auto',
+                        }}
+                      >
+                        {c.snippet}
+                      </pre>
+                    </div>
                   )}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(c.snippet);
-                      setCopiedClient(c.client);
-                      setTimeout(() => setCopiedClient(''), 1600);
-                    }}
-                  >
-                    {copiedClient === c.client ? <Check size={12} /> : <Copy size={12} />}
-                    {copiedClient === c.client ? '已复制' : '复制片段'}
-                  </button>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
+
+          {hiddenCount > 0 && (
+            <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setShowAllClients((v) => !v)}
+              >
+                {showAllClients ? '仅显示已保留 / 已安装' : `显示全部客户端（已隐藏 ${hiddenCount} 个）`}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

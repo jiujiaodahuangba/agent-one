@@ -857,6 +857,7 @@ export interface McpClientRegistrationStatus {
   label: string;
   configPath?: string;
   registered: boolean;
+  installed?: boolean;
   snippet: string;
   note?: string;
 }
