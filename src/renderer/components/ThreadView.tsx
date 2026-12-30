@@ -104,16 +104,19 @@ export function ThreadView({
   snapshot,
   task,
   agentHealthMap,
+  onRefreshHealth,
   onDeleted,
 }: {
   snapshot: AgentiSnapshot;
   task: DeliveryTask;
   agentHealthMap: Record<string, AgentHealthStatus>;
+  onRefreshHealth?: (force?: boolean, targetAgents?: AgentConfig[]) => Promise<void>;
   onDeleted: () => void;
 }) {
   const { config, approvals, issues, workflowPrefs } = snapshot;
   const [inputText, setInputText] = useState('');
   const [composerAgentId, setComposerAgentId] = useState(task.agentId);
+  const [composerT3Provider, setComposerT3Provider] = useState(task.t3Provider || '');
   const [composerModel, setComposerModel] = useState(task.model || '');
   const [composerEffort, setComposerEffort] = useState<AgentConfig['reasoningEffort']>(
     task.reasoningEffort || '',
@@ -146,7 +149,9 @@ export function ThreadView({
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    const taskAgent = config.agents.find((a) => a.id === task.agentId);
     setComposerAgentId(task.agentId);
+    setComposerT3Provider(task.t3Provider || taskAgent?.t3Provider || '');
     setComposerModel(task.model || '');
     setComposerEffort(task.reasoningEffort || '');
     setComposerMode(task.mode);
@@ -196,6 +201,10 @@ export function ThreadView({
     [issues, task.issueKey],
   );
 
+  const selectedComposerAgent = useMemo(
+    () => config.agents.find((a) => a.id === composerAgentId) || null,
+    [config.agents, composerAgentId],
+  );
   const selectedAgentHealth = agentHealthMap[composerAgentId];
 
   const handleSend = async (startFresh = false) => {
@@ -207,6 +216,7 @@ export function ThreadView({
       const res = await window.agenti.continueTaskWithAgent({
         taskId: task.id,
         agentId: composerAgentId,
+        t3Provider: selectedComposerAgent?.kind === 't3' ? composerT3Provider : undefined,
         mode: composerMode,
         model: composerModel || undefined,
         reasoningEffort: composerEffort || undefined,
@@ -366,7 +376,10 @@ export function ThreadView({
 
       {/* Meta strip */}
       <div className="thread-meta-bar">
-        <StatusPill tone="accent">{task.agentName}</StatusPill>
+        <StatusPill tone="accent">
+          {task.agentName}
+          {task.agentKind === 't3' && task.t3Provider ? ` · ${task.t3Provider}` : ''}
+        </StatusPill>
         {task.model && (
           <StatusPill>
             {task.model}
@@ -847,11 +860,15 @@ export function ThreadView({
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               <select
                 className="select select-sm"
-                style={{ width: 132 }}
+                style={{ width: 122 }}
                 value={composerAgentId}
                 onChange={(e) => {
-                  setComposerAgentId(e.target.value);
-                  setComposerModel('');
+                  const nextId = e.target.value;
+                  setComposerAgentId(nextId);
+                  const nextAg = config.agents.find((a) => a.id === nextId);
+                  setComposerT3Provider(nextAg?.t3Provider || '');
+                  setComposerModel(nextAg?.model || '');
+                  setComposerEffort(nextAg?.reasoningEffort || '');
                 }}
               >
                 {config.agents.map((a) => (
@@ -860,6 +877,34 @@ export function ThreadView({
                   </option>
                 ))}
               </select>
+              {selectedComposerAgent?.kind === 't3' &&
+                (selectedAgentHealth?.detectedProviders || []).length > 0 && (
+                  <select
+                    className="select select-sm"
+                    style={{ width: 124 }}
+                    value={composerT3Provider}
+                    title="切换 T3 Provider 实例并自动刷新可用模型"
+                    onChange={(e) => {
+                      const nextProvider = e.target.value;
+                      setComposerT3Provider(nextProvider);
+                      setComposerModel('');
+                      void onRefreshHealth?.(false, [
+                        { ...selectedComposerAgent, t3Provider: nextProvider, model: '' },
+                      ]);
+                    }}
+                  >
+                    <option value="">T3 默认实例</option>
+                    {(selectedAgentHealth?.detectedProviders || []).map((p) => (
+                      <option
+                        key={p.value}
+                        value={p.value}
+                        disabled={p.label.includes('[T3中已禁用]')}
+                      >
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
               <select
                 className="select select-sm"
                 style={{ width: 155 }}

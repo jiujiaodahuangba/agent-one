@@ -668,7 +668,13 @@ export async function discoverT3Options(
   };
 
   // 1. 优先通过 T3 CLI 实时探测目标 Provider 实例精确广播的模型列表（零副作用，不创建线程）
-  const targetProviders = selectedProvider ? [selectedProvider] : enabledProviders;
+  // 当未显式指定 Provider 时，优先只按 T3 默认实例（若启用）排序到首位，避免默认实例不兼容其他实例的模型
+  const defaultInstanceId = String(settings?.defaultModelSelection?.instanceId || '').trim();
+  const orderedEnabledProviders =
+    defaultInstanceId && enabledProviders.includes(defaultInstanceId)
+      ? [defaultInstanceId, ...enabledProviders.filter((id) => id !== defaultInstanceId)]
+      : enabledProviders;
+  const targetProviders = selectedProvider ? [selectedProvider] : orderedEnabledProviders;
   if (t3Bin && targetProviders.length > 0) {
     const probeResults = await Promise.all(
       targetProviders.map(async (pid) => ({

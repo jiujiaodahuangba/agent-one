@@ -16,6 +16,7 @@ import {
 import { formatPhaseLabel } from '../shared/formatters';
 import { isIssueOpen } from '../shared/issueFilters';
 import type {
+  AgentConfig,
   AgentHealthStatus,
   AgentiSnapshot,
   AppConfig,
@@ -63,13 +64,15 @@ export function App() {
     });
   };
 
-  const refreshAgentsHealth = async (force = false) => {
+  const refreshAgentsHealth = async (force = false, targetAgents?: AgentConfig[]) => {
     setCheckingHealth(true);
     try {
-      const list = await window.agenti.checkAgentsHealth(undefined, { force });
-      const next: Record<string, AgentHealthStatus> = {};
-      for (const item of list) next[item.agentId] = item;
-      setAgentHealthMap(next);
+      const list = await window.agenti.checkAgentsHealth(targetAgents, { force });
+      setAgentHealthMap((prev) => {
+        const next = { ...prev };
+        for (const item of list) next[item.agentId] = item;
+        return next;
+      });
     } finally {
       setCheckingHealth(false);
     }
@@ -85,9 +88,11 @@ export function App() {
     const offState = window.agenti.onStateUpdated(setSnapshot);
     const offTheme = window.agenti.onThemeChanged(setTheme);
     const offHealth = window.agenti.onAgentHealthUpdated((items) => {
-      const next: Record<string, AgentHealthStatus> = {};
-      for (const it of items) next[it.agentId] = it;
-      setAgentHealthMap(next);
+      setAgentHealthMap((prev) => {
+        const next = { ...prev };
+        for (const it of items) next[it.agentId] = it;
+        return next;
+      });
     });
     const offFocusIssue = window.agenti.onFocusIssue((key) => {
       setSelectedIssueKey(key);
@@ -130,7 +135,21 @@ export function App() {
   }, []);
 
   const handleSaveConfig = async (next: AppConfig): Promise<boolean> => {
+    const prevAgents = snapshot?.config.agents || [];
     const res = await window.agenti.saveConfig(next);
+    if (res.ok) {
+      const changedAgents = (res.config?.agents || next.agents).filter((a) => {
+        const old = prevAgents.find((x) => x.id === a.id);
+        return (
+          !old ||
+          (old.t3Provider || '') !== (a.t3Provider || '') ||
+          (old.cliPath || '') !== (a.cliPath || '')
+        );
+      });
+      if (changedAgents.length > 0) {
+        void refreshAgentsHealth(false, changedAgents);
+      }
+    }
     return res.ok;
   };
 
@@ -491,6 +510,7 @@ export function App() {
             <AgentHomeView
               snapshot={snapshot}
               agentHealthMap={agentHealthMap}
+              onRefreshHealth={refreshAgentsHealth}
               onOpenTask={(tid) => {
                 setSelectedTaskId(tid);
                 setActiveTab('thread');
@@ -532,6 +552,7 @@ export function App() {
               snapshot={snapshot}
               task={activeTask}
               agentHealthMap={agentHealthMap}
+              onRefreshHealth={refreshAgentsHealth}
               onDeleted={() => {
                 setSelectedTaskId(null);
                 setActiveTab('home');
@@ -542,6 +563,7 @@ export function App() {
             <AgentHomeView
               snapshot={snapshot}
               agentHealthMap={agentHealthMap}
+              onRefreshHealth={refreshAgentsHealth}
               onOpenTask={(tid) => {
                 setSelectedTaskId(tid);
                 setActiveTab('thread');

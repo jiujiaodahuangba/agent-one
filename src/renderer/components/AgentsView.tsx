@@ -3,10 +3,46 @@ import { Bot, CheckCircle2, FolderOpen, Plus, RefreshCw, Save, Trash2, XCircle }
 import type {
   AgentConfig,
   AgentHealthStatus,
+  AgentOptionItem,
   AgentiSnapshot,
   AppConfig,
 } from '../../shared/types';
 import { NoticeBanner, StatusPill, ToggleSwitch } from './UiPrimitives';
+
+function renderGroupedModelOptions(models: AgentOptionItem[]) {
+  const ungrouped: AgentOptionItem[] = [];
+  const groups: Array<{ name: string; items: AgentOptionItem[] }> = [];
+  for (const m of models) {
+    if (!m.group) {
+      ungrouped.push(m);
+      continue;
+    }
+    let bucket = groups.find((g) => g.name === m.group);
+    if (!bucket) {
+      bucket = { name: m.group, items: [] };
+      groups.push(bucket);
+    }
+    bucket.items.push(m);
+  }
+  return (
+    <>
+      {ungrouped.map((m) => (
+        <option key={m.value} value={m.value}>
+          {m.label}
+        </option>
+      ))}
+      {groups.map((g) => (
+        <optgroup key={g.name} label={g.name}>
+          {g.items.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.label}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </>
+  );
+}
 
 export function AgentsView({
   snapshot,
@@ -18,7 +54,7 @@ export function AgentsView({
   snapshot: AgentiSnapshot;
   healthMap: Record<string, AgentHealthStatus>;
   checkingHealth: boolean;
-  onRefreshHealth: (force?: boolean) => Promise<void>;
+  onRefreshHealth: (force?: boolean, targetAgents?: AgentConfig[]) => Promise<void>;
   onSaveConfig: (next: AppConfig) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState<AppConfig>(snapshot.config);
@@ -76,7 +112,7 @@ export function AgentsView({
             type="button"
             className="btn btn-sm"
             disabled={checkingHealth}
-            onClick={() => void onRefreshHealth(true)}
+            onClick={() => void onRefreshHealth(true, draft.agents)}
           >
             <RefreshCw size={13} className={checkingHealth ? 'spin' : ''} />
             {checkingHealth ? '探测中...' : '重新探测环境与模型'}
@@ -187,11 +223,24 @@ export function AgentsView({
                     <select
                       className="select select-sm"
                       value={agent.t3Provider || ''}
-                      onChange={(e) => updateAgent({ t3Provider: e.target.value })}
+                      onChange={(e) => {
+                        const nextProvider = e.target.value;
+                        const updatedAgent: AgentConfig = {
+                          ...agent,
+                          t3Provider: nextProvider,
+                          model: '',
+                        };
+                        updateAgent({ t3Provider: nextProvider, model: '' });
+                        void onRefreshHealth(false, [updatedAgent]);
+                      }}
                     >
                       <option value="">沿用 T3 默认实例</option>
                       {(h?.detectedProviders || []).map((p) => (
-                        <option key={p.value} value={p.value}>
+                        <option
+                          key={p.value}
+                          value={p.value}
+                          disabled={p.label.includes('[T3中已禁用]')}
+                        >
                           {p.label}
                         </option>
                       ))}
@@ -202,7 +251,7 @@ export function AgentsView({
                 {agent.kind !== 'custom' && (
                   <div className="field">
                     <label className="field-label">
-                      默认模型 {h?.loadingModels ? '(后台拉取中...)' : ''}
+                      默认模型 {h?.loadingModels ? '(拉取最新模型中...)' : ''}
                     </label>
                     <select
                       className="select select-sm"
@@ -215,11 +264,7 @@ export function AgentsView({
                       {hasSavedCustomModel && (
                         <option value={agent.model}>{agent.model} (已保存)</option>
                       )}
-                      {detectedModels.map((m) => (
-                        <option key={m.value} value={m.value}>
-                          {m.label}
-                        </option>
-                      ))}
+                      {renderGroupedModelOptions(detectedModels)}
                     </select>
                   </div>
                 )}

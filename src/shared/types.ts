@@ -801,6 +801,7 @@ export interface DeliveryTask {
   agentId: string;
   agentName: string;
   agentKind: AgentKind;
+  t3Provider?: string;
   model?: string;
   reasoningEffort?: AgentConfig['reasoningEffort'];
   ruleId?: string;
@@ -1118,6 +1119,7 @@ export interface AgentiApi {
   startChatTask: (params: {
     prompt: string;
     agentId?: string;
+    t3Provider?: string;
     model?: string;
     reasoningEffort?: AgentConfig['reasoningEffort'];
     mode?: DispatchMode;
@@ -1132,6 +1134,7 @@ export interface AgentiApi {
   continueTaskWithAgent: (params: {
     taskId: string;
     agentId: string;
+    t3Provider?: string;
     mode?: DispatchMode;
     model?: string;
     reasoningEffort?: AgentConfig['reasoningEffort'];

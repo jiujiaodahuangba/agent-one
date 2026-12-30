@@ -23,6 +23,7 @@ import {
 import { formatStackLabel } from '../../shared/formatters';
 import { parseSourceFromUrl } from '../../shared/sourceParser';
 import type {
+  AgentConfig,
   AgentHealthStatus,
   AgentiSnapshot,
   AppConfig,
@@ -57,7 +58,7 @@ export function AgentSetupView({
   snapshot: AgentiSnapshot;
   agentHealthMap: Record<string, AgentHealthStatus>;
   checkingHealth: boolean;
-  onRefreshHealth: (force?: boolean) => Promise<void>;
+  onRefreshHealth: (force?: boolean, targetAgents?: AgentConfig[]) => Promise<void>;
   onSaveConfig: (next: AppConfig) => Promise<boolean>;
   onOpenTask: (taskId: string) => void;
 }) {

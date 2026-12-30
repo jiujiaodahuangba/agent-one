@@ -51,12 +51,14 @@ const QUICK_PROMPTS = [
 export function AgentHomeView({
   snapshot,
   agentHealthMap,
+  onRefreshHealth,
   onOpenTask,
   onOpenInbox,
   onOpenSetup,
 }: {
   snapshot: AgentiSnapshot;
   agentHealthMap: Record<string, AgentHealthStatus>;
+  onRefreshHealth: (force?: boolean, targetAgents?: AgentConfig[]) => Promise<void>;
   onOpenTask: (taskId: string) => void;
   onOpenInbox: (issueKey?: string) => void;
   onOpenSetup: () => void;
@@ -67,19 +69,40 @@ export function AgentHomeView({
     return config.agents.filter((a) => a.enabled);
   }, [config.agents]);
 
+  const initialAgent = useMemo(() => {
+    return (
+      config.agents.find((a) => a.id === config.defaultAgentId && a.enabled) ||
+      availableAgents[0] ||
+      config.agents[0]
+    );
+  }, [config.agents, config.defaultAgentId, availableAgents]);
+
   const [prompt, setPrompt] = useState('');
-  const [agentId, setAgentId] = useState<string>(() => {
-    const def = config.agents.find((a) => a.id === config.defaultAgentId && a.enabled);
-    return def?.id || availableAgents[0]?.id || config.agents[0]?.id || '';
-  });
-  const [model, setModel] = useState('');
-  const [effort, setEffort] = useState<AgentConfig['reasoningEffort']>('');
+  const [agentId, setAgentId] = useState<string>(() => initialAgent?.id || '');
+  const [t3Provider, setT3Provider] = useState<string>(() => initialAgent?.t3Provider || '');
+  const [model, setModel] = useState<string>(() => initialAgent?.model || '');
+  const [effort, setEffort] = useState<AgentConfig['reasoningEffort']>(
+    () => initialAgent?.reasoningEffort || '',
+  );
   const [mode, setMode] = useState<DispatchMode>(config.dispatch.defaultMode || 'worktree-fix');
   const [selectedServiceId, setSelectedServiceId] = useState('');
   const [customRepoPath, setCustomRepoPath] = useState('');
   const [sending, setSending] = useState(false);
   const [busyAction, setBusyAction] = useState('');
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
+
+  const selectedAgent = useMemo(
+    () => config.agents.find((a) => a.id === agentId) || config.agents[0] || null,
+    [config.agents, agentId],
+  );
+
+  // Sync defaults when user updates default agent/model in Settings
+  useEffect(() => {
+    if (!selectedAgent) return;
+    setT3Provider(selectedAgent.t3Provider || '');
+    setModel(selectedAgent.model || '');
+    setEffort(selectedAgent.reasoningEffort || '');
+  }, [selectedAgent?.id, selectedAgent?.t3Provider, selectedAgent?.model, selectedAgent?.reasoningEffort]);
 
   // Auto-prefer an actually available local CLI engine if default is unavailable
   useEffect(() => {
@@ -92,6 +115,8 @@ export function AgentHomeView({
   }, [agentHealthMap, availableAgents]);
 
   const selectedHealth = agentHealthMap[agentId];
+  const detectedModels = selectedHealth?.detectedModels || [];
+  const hasCustomModelOption = Boolean(model) && !detectedModels.some((m) => m.value === model);
 
   const openIssues = useMemo(
     () => issues.filter((i) => isIssueOpen(i) && !parkedIssues[i.key]),
@@ -111,6 +136,7 @@ export function AgentHomeView({
       const res = await window.agenti.startChatTask({
         prompt: text,
         agentId: agentId || undefined,
+        t3Provider: selectedAgent?.kind === 't3' ? t3Provider : undefined,
         model: model || undefined,
         reasoningEffort: effort || undefined,
         mode,
@@ -269,11 +295,15 @@ export function AgentHomeView({
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                 <select
                   className="select select-sm"
-                  style={{ width: 128 }}
+                  style={{ width: 120 }}
                   value={agentId}
                   onChange={(e) => {
-                    setAgentId(e.target.value);
-                    setModel('');
+                    const nextId = e.target.value;
+                    setAgentId(nextId);
+                    const nextAg = config.agents.find((a) => a.id === nextId);
+                    setT3Provider(nextAg?.t3Provider || '');
+                    setModel(nextAg?.model || '');
+                    setEffort(nextAg?.reasoningEffort || '');
                   }}
                 >
                   {config.agents.map((a) => {
@@ -286,16 +316,43 @@ export function AgentHomeView({
                   })}
                 </select>
 
+                {selectedAgent?.kind === 't3' && (selectedHealth?.detectedProviders || []).length > 0 && (
+                  <select
+                    className="select select-sm"
+                    style={{ width: 124 }}
+                    value={t3Provider}
+                    title="切换 T3 Provider 实例并自动刷新可用模型"
+                    onChange={(e) => {
+                      const nextProvider = e.target.value;
+                      setT3Provider(nextProvider);
+                      setModel('');
+                      void onRefreshHealth(false, [{ ...selectedAgent, t3Provider: nextProvider, model: '' }]);
+                    }}
+                  >
+                    <option value="">T3 默认实例</option>
+                    {(selectedHealth?.detectedProviders || []).map((p) => (
+                      <option
+                        key={p.value}
+                        value={p.value}
+                        disabled={p.label.includes('[T3中已禁用]')}
+                      >
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
                 <select
                   className="select select-sm"
-                  style={{ width: 152 }}
+                  style={{ width: 150 }}
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
                 >
                   <option value="">
                     默认模型{selectedHealth?.defaultModelHint ? ` (${selectedHealth.defaultModelHint})` : ''}
                   </option>
-                  {(selectedHealth?.detectedModels || []).map((m) => (
+                  {hasCustomModelOption && <option value={model}>{model}</option>}
+                  {detectedModels.map((m) => (
                     <option key={m.value} value={m.value}>
                       {m.label}
                     </option>

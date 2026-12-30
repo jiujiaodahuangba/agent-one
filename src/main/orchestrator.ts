@@ -586,6 +586,7 @@ export class AgentiOrchestrator {
       agentId: agent.id,
       agentName: agent.name,
       agentKind: agent.kind,
+      t3Provider: agent.t3Provider || undefined,
       model: resolveEffectiveAgentModel(agent) || undefined,
       reasoningEffort: agent.reasoningEffort,
       ruleId: rule?.id,
@@ -626,6 +627,7 @@ export class AgentiOrchestrator {
   async startChatTask(params: {
     prompt: string;
     agentId?: string;
+    t3Provider?: string;
     model?: string;
     reasoningEffort?: AgentConfig['reasoningEffort'];
     mode?: DispatchMode;
@@ -646,6 +648,7 @@ export class AgentiOrchestrator {
 
     const effectiveAgent: AgentConfig = {
       ...baseAgent,
+      ...(params.t3Provider !== undefined ? { t3Provider: params.t3Provider } : {}),
       ...(params.model?.trim() ? { model: params.model.trim() } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     };
@@ -699,6 +702,7 @@ export class AgentiOrchestrator {
       agentId: effectiveAgent.id,
       agentName: effectiveAgent.name,
       agentKind: effectiveAgent.kind,
+      t3Provider: effectiveAgent.t3Provider || undefined,
       model: resolveEffectiveAgentModel(effectiveAgent) || undefined,
       reasoningEffort: effectiveAgent.reasoningEffort,
       primaryServiceId: primaryService?.id,
@@ -1290,6 +1294,7 @@ export class AgentiOrchestrator {
   async continueTaskWithAgent(params: {
     taskId: string;
     agentId: string;
+    t3Provider?: string;
     mode?: DispatchMode;
     model?: string;
     reasoningEffort?: AgentConfig['reasoningEffort'];
@@ -1304,6 +1309,7 @@ export class AgentiOrchestrator {
 
     const effectiveAgent: AgentConfig = {
       ...baseAgent,
+      ...(params.t3Provider !== undefined ? { t3Provider: params.t3Provider } : task.t3Provider ? { t3Provider: task.t3Provider } : {}),
       ...(params.model !== undefined ? { model: params.model } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     };
@@ -1315,6 +1321,7 @@ export class AgentiOrchestrator {
     task.agentId = baseAgent.id;
     task.agentName = baseAgent.name;
     task.agentKind = baseAgent.kind;
+    task.t3Provider = effectiveAgent.t3Provider || undefined;
     task.mode = nextMode;
     task.model = resolveEffectiveAgentModel(effectiveAgent) || undefined;
     task.reasoningEffort = effectiveAgent.reasoningEffort;
