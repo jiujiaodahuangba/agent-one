@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { Bot, CheckCircle2, FolderOpen, Plus, RefreshCw, Save, Trash2, XCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bot, CheckCircle2, FolderOpen, Plus, RefreshCw, RotateCcw, Save, Trash2, XCircle } from 'lucide-react';
+import { createDefaultAgents } from '../../shared/agentDefaults';
 import type {
   AgentConfig,
   AgentHealthStatus,
@@ -60,7 +61,7 @@ export function AgentsView({
   const [draft, setDraft] = useState<AppConfig>(snapshot.config);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     if (!dirty) setDraft(snapshot.config);
@@ -69,6 +70,39 @@ export function AgentsView({
   const mutate = (fn: (c: AppConfig) => AppConfig) => {
     setDraft((prev) => fn(prev));
     setDirty(true);
+  };
+
+  const missingBuiltins = useMemo(() => {
+    const existingIds = new Set(draft.agents.map((a) => a.id));
+    return createDefaultAgents().filter((a) => !existingIds.has(a.id));
+  }, [draft.agents]);
+
+  const handleDeleteAgent = (agent: AgentConfig) => {
+    if (draft.agents.length <= 1) return;
+    mutate((c) => {
+      const remaining = c.agents.filter((a) => a.id !== agent.id);
+      const nextDefaultId =
+        c.defaultAgentId === agent.id
+          ? (remaining.find((a) => a.enabled) || remaining[0])?.id || ''
+          : c.defaultAgentId;
+      return {
+        ...c,
+        agents: remaining,
+        defaultAgentId: nextDefaultId,
+      };
+    });
+    setNotice({ tone: 'info', text: `已移除「${agent.name}」，点击「保存配置」后生效。` });
+  };
+
+  const handleRestoreBuiltins = () => {
+    if (missingBuiltins.length === 0) return;
+    mutate((c) => {
+      const existingIds = new Set(c.agents.map((a) => a.id));
+      const toAdd = createDefaultAgents().filter((a) => !existingIds.has(a.id));
+      return { ...c, agents: [...c.agents, ...toAdd] };
+    });
+    void onRefreshHealth(false, missingBuiltins);
+    setNotice({ tone: 'info', text: `已恢复 ${missingBuiltins.length} 个内置执行器，点击「保存配置」后生效。` });
   };
 
   const handleSave = async () => {
@@ -105,6 +139,16 @@ export function AgentsView({
           <StatusPill tone="accent">{draft.agents.length} 个引擎</StatusPill>
         </div>
         <div className="view-header-actions">
+          {missingBuiltins.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              title={`恢复已移除的内置执行器：${missingBuiltins.map((a) => a.name).join('、')}`}
+              onClick={handleRestoreBuiltins}
+            >
+              <RotateCcw size={13} /> 恢复内置 ({missingBuiltins.length})
+            </button>
+          )}
           <button type="button" className="btn btn-sm" onClick={addCustomAgent}>
             <Plus size={13} /> 自定义 CLI
           </button>
@@ -173,20 +217,15 @@ export function AgentsView({
                   >
                     {isDefault ? '当前默认执行器' : '设为默认'}
                   </button>
-                  {agent.kind === 'custom' && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      onClick={() =>
-                        mutate((c) => ({
-                          ...c,
-                          agents: c.agents.filter((a) => a.id !== agent.id),
-                        }))
-                      }
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    disabled={draft.agents.length <= 1}
+                    title={draft.agents.length <= 1 ? '至少保留一个执行器' : `移除 ${agent.name}`}
+                    onClick={() => handleDeleteAgent(agent)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
                 </div>
               </div>
 
