@@ -51,8 +51,8 @@ export function ReleaseConsoleView({
   const [busyAction, setBusyAction] = useState<string>('');
   const [activePanel, setActivePanel] = useState<'live' | 'inspect' | 'remote' | 'backups'>('live');
   const [listWidth, setListWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem('agenti-release-list-w') || 328);
-    return Number.isFinite(saved) && saved >= 260 && saved <= 480 ? saved : 328;
+    const saved = Number(localStorage.getItem('agenti-release-list-w-v2') || 228);
+    return Number.isFinite(saved) && saved >= 192 && saved <= 360 ? saved : 228;
   });
   const [draggingSplit, setDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -65,9 +65,9 @@ export function ReleaseConsoleView({
     const onMove = (e: MouseEvent) => {
       if (!draggingSplitRef.current || !splitContainerRef.current) return;
       const rect = splitContainerRef.current.getBoundingClientRect();
-      const clamped = Math.max(260, Math.min(480, e.clientX - rect.left));
+      const clamped = Math.max(192, Math.min(360, e.clientX - rect.left));
       setListWidth(clamped);
-      localStorage.setItem('agenti-release-list-w', String(clamped));
+      localStorage.setItem('agenti-release-list-w-v2', String(clamped));
     };
     const onUp = () => {
       if (draggingSplitRef.current) {
@@ -296,7 +296,7 @@ export function ReleaseConsoleView({
       ) : (
         <div className="split-container" ref={splitContainerRef}>
           {/* Left: Services List */}
-          <div className="split-list-pane" style={{ width: listWidth }}>
+          <div className="split-list-pane release-list-pane" style={{ width: listWidth }}>
             <div className="filter-bar">
               <div style={{ position: 'relative' }}>
                 <Search
@@ -312,27 +312,26 @@ export function ReleaseConsoleView({
                 <input
                   className="input input-sm"
                   style={{ paddingLeft: 28 }}
-                  placeholder="搜索服务名或仓库路径..."
+                  placeholder="搜索服务名或路径..."
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
               </div>
-              <div className="tabs" style={{ width: '100%', justifyContent: 'space-between' }}>
+              <div className="tabs release-stack-tabs">
                 {(['all', 'maven', 'frontend', 'node', 'custom'] as const).map((st) => (
                   <button
                     key={st}
                     type="button"
                     className={`tab-btn ${stackFilter === st ? 'active' : ''}`}
-                    style={{ flex: 1, justifyContent: 'center', padding: '4px 6px' }}
                     onClick={() => setStackFilter(st)}
                   >
-                    {st === 'all' ? '全部' : st === 'maven' ? 'Java' : st === 'frontend' ? '前端' : st === 'node' ? 'Node' : '自定义'}
+                    {st === 'all' ? '全部' : st === 'maven' ? 'Java' : st === 'frontend' ? '前端' : st === 'node' ? 'Node' : '其他'}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="list-scroll">
+            <div className="list-scroll release-service-list">
               {filteredServices.map((svc) => {
                 const active = selectedService?.id === svc.id;
                 const runtime = statusMap[svc.id];
@@ -342,10 +341,13 @@ export function ReleaseConsoleView({
                     : runtime?.status === 'degraded'
                       ? 'warn'
                       : 'off';
+                const subtitle = svc.build.subModule || svc.deploy?.kind || 'library-only';
                 return (
-                  <div
+                  <button
                     key={svc.id}
-                    className={`issue-card ${active ? 'active' : ''}`}
+                    type="button"
+                    className={`release-service-row ${active ? 'active' : ''}`}
+                    title={`${svc.displayName || svc.name}\n${svc.build.repoPath || ''}${svc.build.subModule ? ` / ${svc.build.subModule}` : ''}${runtime ? `\n${runtime.summary}` : ''}`}
                     onClick={() => {
                       setSelectedId(svc.id);
                       setInspectRes(null);
@@ -354,24 +356,17 @@ export function ReleaseConsoleView({
                       setRemoteLogs('');
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', fontWeight: 600, fontSize: 13 }}>
-                        <span className={`status-dot-inline ${dotCls}`} />
-                        {svc.displayName || svc.name}
-                      </div>
-                      <StatusPill tone={svc.stack === 'frontend' ? 'purple' : svc.stack === 'node' ? 'success' : 'accent'}>
-                        {svc.stack}
-                      </StatusPill>
+                    <div className="release-service-row-top">
+                      <span className={`status-dot-inline ${dotCls}`} style={{ marginRight: 0, flexShrink: 0 }} />
+                      <span className="release-service-name">{svc.displayName || svc.name}</span>
+                      <span className={`release-stack-tag is-${svc.stack}`}>
+                        {svc.stack === 'maven' ? 'java' : svc.stack}
+                      </span>
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }} className="mono">
-                      {svc.deploy?.kind || 'library-only'} {svc.build.subModule ? `· ${svc.build.subModule}` : ''}
+                    <div className="release-service-sub mono">
+                      {runtime ? runtime.summary : subtitle}
                     </div>
-                    {runtime && (
-                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 3 }}>
-                        {runtime.summary}
-                      </div>
-                    )}
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -386,13 +381,13 @@ export function ReleaseConsoleView({
               setDraggingSplit(true);
             }}
             onDoubleClick={() => {
-              setListWidth(328);
-              localStorage.setItem('agenti-release-list-w', '328');
+              setListWidth(228);
+              localStorage.setItem('agenti-release-list-w-v2', '228');
             }}
           />
 
           {/* Right: Release Operations */}
-          <div className="split-detail-pane">
+          <div className="split-detail-pane release-detail-pane">
             {notice && (
               <NoticeBanner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />
             )}
@@ -449,12 +444,12 @@ export function ReleaseConsoleView({
             )}
 
             {selectedService && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="release-detail-stack">
                 {/* Service Hero Cockpit Card */}
-                <div className="card">
-                  <div className="card-header" style={{ marginBottom: 10 }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div className="card" style={{ flexShrink: 0 }}>
+                  <div className="card-header" style={{ marginBottom: 10, alignItems: 'center', gap: 12 }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                         <h2 style={{ margin: 0, fontSize: 16 }}>
                           {selectedService.displayName || selectedService.name}
                         </h2>
@@ -474,12 +469,15 @@ export function ReleaseConsoleView({
                           </StatusPill>
                         )}
                       </div>
-                      <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                      <div
+                        className="mono release-service-path"
+                        title={`${selectedService.build.repoPath || ''}${selectedService.build.subModule ? ` / ${selectedService.build.subModule}` : ''}`}
+                      >
                         {selectedService.build.repoPath || '（未绑定本地仓库路径）'}
                         {selectedService.build.subModule ? ` / ${selectedService.build.subModule}` : ''}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, whiteSpace: 'nowrap' }}>
                       {selectedService.deploy && (
                         <button
                           type="button"
@@ -506,8 +504,8 @@ export function ReleaseConsoleView({
                     </div>
                   </div>
 
-                  {/* Cockpit KPI Summary Strip */}
-                  <div className="cockpit-kpi-strip">
+                  {/* Cockpit KPI Summary Strip (3 pure telemetry metrics) */}
+                  <div className="cockpit-kpi-strip is-3col">
                     <div className="cockpit-kpi">
                       <div className="cockpit-kpi-label">运行态遥测</div>
                       <div className="cockpit-kpi-value" title={statusMap[selectedService.id]?.summary}>
@@ -530,20 +528,23 @@ export function ReleaseConsoleView({
                           : '暂无发版记录'}
                       </div>
                     </div>
-                    <div className="cockpit-kpi" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 4 }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, cursor: 'pointer' }}>
-                        <input type="checkbox" checked={skipBuild} onChange={(e) => setSkipBuild(e.target.checked)} />
-                        跳过本地构建
-                      </label>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={skipHealthCheck}
-                          onChange={(e) => setSkipHealthCheck(e.target.checked)}
-                        />
-                        跳过启动健康校验
-                      </label>
-                    </div>
+                  </div>
+
+                  {/* Compact Publish Options Row */}
+                  <div className="release-options-row">
+                    <span className="release-options-label">发布选项</span>
+                    <label className="release-option-check">
+                      <input type="checkbox" checked={skipBuild} onChange={(e) => setSkipBuild(e.target.checked)} />
+                      跳过本地构建
+                    </label>
+                    <label className="release-option-check">
+                      <input
+                        type="checkbox"
+                        checked={skipHealthCheck}
+                        onChange={(e) => setSkipHealthCheck(e.target.checked)}
+                      />
+                      跳过启动健康校验
+                    </label>
                   </div>
 
                   {latestDeployment && latestDeployment.steps.length > 0 && (
@@ -565,8 +566,8 @@ export function ReleaseConsoleView({
                   )}
                 </div>
 
-                {/* Tabbed Soft Glass Inspector Panel */}
-                <div className="card">
+                {/* Tabbed Soft Glass Inspector Panel (fills remaining vertical space) */}
+                <div className="card release-inspector-card">
                   <div
                     style={{
                       display: 'flex',
@@ -574,7 +575,8 @@ export function ReleaseConsoleView({
                       justifyContent: 'space-between',
                       gap: 10,
                       flexWrap: 'wrap',
-                      marginBottom: 14,
+                      marginBottom: 12,
+                      flexShrink: 0,
                     }}
                   >
                     <div className="tabs">
@@ -641,9 +643,10 @@ export function ReleaseConsoleView({
                     </div>
                   </div>
 
+                  <div className="release-inspector-body">
                   {activePanel === 'live' && (
                     liveLogs.length > 0 ? (
-                      <div className="log-terminal mono">
+                      <div className="log-terminal mono release-log-fill">
                         {liveLogs.map((l) => (
                           <div
                             key={l.id}
@@ -666,8 +669,9 @@ export function ReleaseConsoleView({
                         <div ref={logEndRef} />
                       </div>
                     ) : (
-                      <div style={{ padding: '26px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
-                        暂无实时构建日志。点击右上角「一键构建并发布」后将在此实时流式输出 6 步构建与发版过程。
+                      <div className="release-empty-fill">
+                        <Terminal size={22} style={{ opacity: 0.4, color: 'var(--accent-text)' }} />
+                        <span>暂无实时构建日志。点击右上角「一键构建并发布」后将在此实时流式输出 6 步构建与发版过程。</span>
                       </div>
                     )
                   )}
@@ -753,12 +757,13 @@ export function ReleaseConsoleView({
 
                   {activePanel === 'remote' && (
                     remoteLogs ? (
-                      <pre className="log-terminal mono" style={{ margin: 0 }}>
+                      <pre className="log-terminal mono release-log-fill" style={{ margin: 0 }}>
                         {remoteLogs}
                       </pre>
                     ) : (
-                      <div style={{ padding: '26px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
-                        点击右上角「拉取远端日志」读取最近 150 行线上服务输出。
+                      <div className="release-empty-fill">
+                        <Activity size={22} style={{ opacity: 0.4, color: 'var(--accent-text)' }} />
+                        <span>点击右上角「拉取远端日志」读取最近 150 行线上服务输出。</span>
                       </div>
                     )
                   )}
@@ -800,11 +805,13 @@ export function ReleaseConsoleView({
                         ))}
                       </div>
                     ) : (
-                      <div style={{ padding: '26px 12px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
-                        点击右上角「刷新备份列表」拉取远端可回滚的历史归档版本。
+                      <div className="release-empty-fill">
+                        <History size={22} style={{ opacity: 0.4, color: 'var(--accent-text)' }} />
+                        <span>点击右上角「刷新备份列表」拉取远端可回滚的历史归档版本。</span>
                       </div>
                     )
                   )}
+                  </div>
                 </div>
               </div>
             )}
