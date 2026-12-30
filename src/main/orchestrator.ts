@@ -567,7 +567,7 @@ export class AgentiOrchestrator {
       status: decision.confidence === 'high' ? 'info' : 'warn',
       title: `自动分诊：${decision.confidence === 'high' ? '高置信度接单' : decision.confidence === 'medium' ? '中置信度接单' : '降级为只读研判'}`,
       summary: decision.reason,
-      actor: 'Agenti 自动分诊',
+      actor: 'Agent One 自动分诊',
       meta: {
         via: 'auto',
         mode: decision.workMode,
@@ -644,7 +644,7 @@ export class AgentiOrchestrator {
       this.store.addLog('success', 'mcp', check.message);
       task.messages.push({
         role: 'system',
-        text: `🔌 ${check.message}，本轮可直接调用 Agenti 20 个安全工具。`,
+        text: `🔌 ${check.message}，本轮可直接调用 Agent One 20 个安全工具。`,
         createdAt: new Date().toISOString(),
       });
     } else if (!check.registered || !check.mcpServerListening) {
@@ -955,7 +955,7 @@ export class AgentiOrchestrator {
         if (task) {
           task.messages.push({
             role: 'system',
-            text: `✅ 已通过 Agenti MCP 完成 #${issue.externalId} 的「${req.action === 'resolve' ? '修复' : '指派'}」流转：${result.message || '成功'}`,
+            text: `✅ 已通过 Agent One MCP 完成 #${issue.externalId} 的「${req.action === 'resolve' ? '修复' : '指派'}」流转：${result.message || '成功'}`,
             createdAt: new Date().toISOString(),
           });
           task.updatedAt = new Date().toISOString();
@@ -1891,7 +1891,7 @@ export class AgentiOrchestrator {
     if (task && task.agentKind === 't3' && task.sessionId && (task.status === 'running' || task.status === 'waiting_approval')) {
       const agent = this.store.getConfig().agents.find((a) => a.id === task.agentId);
       if (agent) {
-        const intr = await interruptT3Thread(agent, task.sessionId, '用户在 Agenti 点击停止任务');
+        const intr = await interruptT3Thread(agent, task.sessionId, '用户在 Agent One 点击停止任务');
         if (intr.ok) {
           this.store.addLog('info', 'agent', `已向 T3 Code 发送中断信号，停止线程 ${task.sessionId}`);
         } else {
@@ -1932,7 +1932,7 @@ export class AgentiOrchestrator {
     if (task && task.agentKind === 't3' && task.sessionId && task.status === 'running') {
       const agent = this.store.getConfig().agents.find((a) => a.id === task.agentId);
       if (agent) {
-        void interruptT3Thread(agent, task.sessionId, '用户在 Agenti 删除了该运行中任务');
+        void interruptT3Thread(agent, task.sessionId, '用户在 Agent One 删除了该运行中任务');
       }
     }
     this.store.deleteTask(taskId);

@@ -149,7 +149,7 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
   const lines: string[] = [
     firstLine,
     '',
-    '## Agenti 任务与策略上下文',
+    '## Agent One 任务与策略上下文',
     `- Task ID: \`${taskId}\` | Issue Key: \`${issue.key}\``,
     `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`)`,
     `- 闭环策略级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
@@ -269,18 +269,18 @@ export function buildFreeformAgentPrompt(params: BuildFreeformPromptParams): str
     agentMemory,
   } = params;
 
-  const headline = userPrompt.trim().split(/\r?\n/)[0].slice(0, 88) || 'Agenti 对话任务';
+  const headline = userPrompt.trim().split(/\r?\n/)[0].slice(0, 88) || 'Agent One 对话任务';
   const lines: string[] = [
     headline,
     '',
     '## 用户指令',
     userPrompt.trim(),
     '',
-    '## Agenti 交付上下文与内置 MCP 工具',
+    '## Agent One 交付上下文与内置 MCP 工具',
     `- Task ID: \`${taskId}\``,
     `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`) | 放权级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
     `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'}`,
-    `- 你可以直接调用内置 Agenti MCP 工具完成全链路操作：\`issue_list\` / \`issue_detail\` / \`issue_resolve\` / \`issue_assign\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_inspect\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_status\` / \`deploy_logs\` / \`deploy_rollback\` / \`agent_request_approval\` / \`agent_save_memory\`。调用时请传入 \`taskId: "${taskId}"\`。若工具返回 \`waiting_approval\`，请汇总当前方案并结束本轮等待用户审批恢复；若用户表达了长期工作偏好，可调用 \`agent_save_memory\` 沉淀记忆。`,
+    `- 你可以直接调用内置 Agent One MCP 工具完成全链路操作：\`issue_list\` / \`issue_detail\` / \`issue_resolve\` / \`issue_assign\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_inspect\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_status\` / \`deploy_logs\` / \`deploy_rollback\` / \`agent_request_approval\` / \`agent_save_memory\`。调用时请传入 \`taskId: "${taskId}"\`。若工具返回 \`waiting_approval\`，请汇总当前方案并结束本轮等待用户审批恢复；若用户表达了长期工作偏好，可调用 \`agent_save_memory\` 沉淀记忆。`,
   ];
 
   if (services.length > 0) {
@@ -328,7 +328,7 @@ export function buildApprovalResumeMessage(params: {
   if (params.approved) {
     if (params.approvalKind === 'decision' || !params.approvalToken) {
       const lines = [
-        `用户已在 Agenti 界面**确认同意**了你的请示（\`${params.approvalId}\`：${params.actionTitle}）。`,
+        `用户已在 Agent One 界面**确认同意**了你的请示（\`${params.approvalId}\`：${params.actionTitle}）。`,
         '- 请按照确认后的方案继续推进后续步骤（注：本次为人工决策确认，若后续调用受门禁保护的 MCP 写工具，请直接正常调用，无需将本决策 ID 作为 `approvalToken` 传入）。',
       ];
       if (params.userNote?.trim()) {
@@ -343,9 +343,9 @@ export function buildApprovalResumeMessage(params: {
     }
 
     const lines = [
-      `用户已在 Agenti 界面**批准**了你的审批请求（\`${params.approvalId}\`：${params.actionTitle}）。`,
+      `用户已在 Agent One 界面**批准**了你的审批请求（\`${params.approvalId}\`：${params.actionTitle}）。`,
       `- 一次性审批令牌 \`approvalToken\`: \`${params.approvalToken}\``,
-      '- 请使用该 `approvalToken` 参数继续调用先前被拦截的 Agenti MCP 工具，完成后续发版校验与缺陷流转闭环。',
+      '- 请使用该 `approvalToken` 参数继续调用先前被拦截的 Agent One MCP 工具，完成后续发版校验与缺陷流转闭环。',
     ];
     if (params.userNote?.trim()) {
       lines.push(`- 用户补充指示：${params.userNote.trim()}`);
@@ -354,7 +354,7 @@ export function buildApprovalResumeMessage(params: {
   }
 
   const lines = [
-    `用户已在 Agenti 界面**拒绝**了你的审批请求（\`${params.approvalId}\`：${params.actionTitle}）。`,
+    `用户已在 Agent One 界面**拒绝**了你的审批请求（\`${params.approvalId}\`：${params.actionTitle}）。`,
     '- 请不要继续执行被拒绝的写入操作；如用户给出了新的指示，请按新指示调整处理（例如改用 `issue_assign` 转派或修改代码后重新验证）。',
   ];
   if (params.userNote?.trim()) {
@@ -408,8 +408,8 @@ export function buildHandoffViaAgentPrompt(params: {
       ? '1. 请结合本线程已完成的根因定位、实际代码改动、构建发版结果与测试注意事项，撰写一段**结构清晰、重点明确、测试同学可直接照做复测的中文修复备注**（分点列出：问题原因、修复改动、已发布环境/分支、复测建议）；'
       : '1. 请结合本线程已确认的现象与根因线索，撰写一段**清晰明确的中文转派说明备注**（分点列出：已排查结论、涉及模块/接口、需要接手同事协助事项）；',
     isResolve
-      ? `2. 直接调用 Agenti 内置 MCP 工具 \`issue_resolve\`（传入 \`taskId: "${taskId}"\`, \`issueKey: "${issue.key}"\`${req.assignedTo ? `, \`assignedTo: "${req.assignedTo}"\`` : ''}, \`resolution: "${req.resolution || 'fixed'}"\`, \`resolvedBuild: "${req.resolvedBuild || 'trunk'}"\`${typeof req.consumed === 'number' ? `, \`consumed: ${req.consumed}\`` : ''}, 以及你撰写的 \`comment\`）完成提交；`
-      : `2. 直接调用 Agenti 内置 MCP 工具 \`issue_assign\`（传入 \`taskId: "${taskId}"\`, \`issueKey: "${issue.key}"\`, \`assignedTo: "${req.assignedTo || ''}"\`, 以及你撰写的 \`comment\`）完成转派；`,
+      ? `2. 直接调用 Agent One 内置 MCP 工具 \`issue_resolve\`（传入 \`taskId: "${taskId}"\`, \`issueKey: "${issue.key}"\`${req.assignedTo ? `, \`assignedTo: "${req.assignedTo}"\`` : ''}, \`resolution: "${req.resolution || 'fixed'}"\`, \`resolvedBuild: "${req.resolvedBuild || 'trunk'}"\`${typeof req.consumed === 'number' ? `, \`consumed: ${req.consumed}\`` : ''}, 以及你撰写的 \`comment\`）完成提交；`
+      : `2. 直接调用 Agent One 内置 MCP 工具 \`issue_assign\`（传入 \`taskId: "${taskId}"\`, \`issueKey: "${issue.key}"\`, \`assignedTo: "${req.assignedTo || ''}"\`, 以及你撰写的 \`comment\`）完成转派；`,
     '3. 若工具返回 `waiting_approval`，请向用户展示拟写入备注后结束本轮等待批准；完成后汇报调用结果与写入的完整备注全文。',
   );
   return lines.join('\n');

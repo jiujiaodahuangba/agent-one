@@ -158,7 +158,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       registered: checkJsonHasAgenti(claudeConfig),
       installed: fs.existsSync(claudeConfig) || fs.existsSync(path.join(home, '.claude')),
       snippet: jsonSnippet,
-      note: 'Agenti 调度 Claude Code 时亦会自动注入 --mcp-config，无需额外配置即可使用',
+      note: 'Agent One 调度 Claude Code 时亦会自动注入 --mcp-config，无需额外配置即可使用',
     },
     {
       client: 'codex',
@@ -167,7 +167,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       registered: checkTomlHasAgenti(codexConfig),
       installed: fs.existsSync(path.dirname(codexConfig)),
       snippet: codexSnippet,
-      note: '注册后可在 Codex 终端与 Agenti 线程中自动发现 agenti MCP 工具',
+      note: '注册后可在 Codex 终端与 Agent One 线程中自动发现 agenti MCP 工具',
     },
     {
       client: 't3',
@@ -177,7 +177,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       installed: fs.existsSync(path.join(home, '.t3')),
       snippet: jsonSnippet,
       note: t3Check.registered
-        ? '已检测到 T3 Code 中注册了 Agenti MCP Server'
+        ? '已检测到 T3 Code 中注册了 Agent One MCP Server'
         : '在 T3 Code 设置或通过 t3_mcp_server_update 注册 stdio MCP Server',
     },
     {
@@ -340,7 +340,7 @@ export function verifyOrAutoRegisterAgentMcp(params: {
       canAutoRegister,
       configPath: status.configPath,
       message: mcpServerListening
-        ? `${agent.name} 已接通 Agenti 本地 MCP 工具`
+        ? `${agent.name} 已接通 Agent One 本地 MCP 工具`
         : `${agent.name} 已写入 MCP 配置，但本地 MCP Server 当前未开启`,
     };
   }
@@ -356,7 +356,7 @@ export function verifyOrAutoRegisterAgentMcp(params: {
         autoRegistered: true,
         canAutoRegister,
         configPath: status?.configPath,
-        message: `已自动为 ${agent.name} 接通 Agenti MCP（${status?.configPath || '本机配置'}）`,
+        message: `已自动为 ${agent.name} 接通 Agent One MCP（${status?.configPath || '本机配置'}）`,
       };
     }
     return {
@@ -379,7 +379,7 @@ export function verifyOrAutoRegisterAgentMcp(params: {
     configPath: status?.configPath,
     message:
       agent.kind === 't3'
-        ? 'T3 Code 尚未检测到 Agenti MCP 配置，请复制配置片段注册（或使用 t3_mcp_server_update）以解锁 20 个工具'
-        : `${agent.name} 尚未注册 Agenti MCP，点击「一键接通」即可自动写入`,
+        ? 'T3 Code 尚未检测到 Agent One MCP 配置，请复制配置片段注册（或使用 t3_mcp_server_update）以解锁 20 个工具'
+        : `${agent.name} 尚未注册 Agent One MCP，点击「一键接通」即可自动写入`,
   };
 }

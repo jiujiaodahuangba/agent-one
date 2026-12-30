@@ -436,7 +436,7 @@ export function AgentHomeView({
                   <span style={{ fontSize: 12.25, color: 'var(--text-secondary)' }}>
                     {!status.mcpListening
                       ? '本地 MCP Server 未启动，执行器暂无法调用 20 个安全交付工具。'
-                      : `当前执行器「${selectedAgent.name}」尚未接通 Agenti MCP（20 个交付工具）。`}
+                      : `当前执行器「${selectedAgent.name}」尚未接通 Agent One MCP（20 个交付工具）。`}
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -613,7 +613,7 @@ export function AgentHomeView({
             <div className="card" style={{ marginTop: 6 }}>
               <div className="card-header" style={{ marginBottom: 10 }}>
                 <div>
-                  <h3 className="card-title">30 秒让 Agenti 认识你的项目（无需手填复杂表单）</h3>
+                  <h3 className="card-title">30 秒让 Agent One 认识你的项目（无需手填复杂表单）</h3>
                   <p className="card-desc">
                     只需要给目录或一键导入旧配置，服务清单、依赖关系和构建命令都会由 Agent 自动识别
                   </p>

@@ -1,7 +1,7 @@
 {
   "name": "agenti",
   "version": "0.1.0",
-  "description": "Agenti — 本地研发交付 Agent 工作台（缺陷监控 + AI 自主交付 + 多技术栈构建发版 + 内置本地 MCP Server）",
+  "description": "Agent One — 我的第一个研发交付 Agent（缺陷监控 + AI 自主交付 + 多技术栈构建发版 + 内置本地 MCP Server）",
   "private": true,
   "main": "dist-electron/main/index.js",
   "scripts": {

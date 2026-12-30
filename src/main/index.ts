@@ -239,7 +239,7 @@ function createMainWindow(): BrowserWindow {
     height: 860,
     minWidth: 1020,
     minHeight: 660,
-    title: 'Agenti',
+    title: 'Agent One',
     titleBarStyle: 'hidden',
     ...(process.platform !== 'darwin' ? { titleBarOverlay: getTitleBarOverlay(isDark) } : {}),
     autoHideMenuBar: process.platform !== 'darwin',
@@ -300,7 +300,7 @@ function updateTrayMenu(): void {
   const st = orchestrator.getStatus();
   const menu = Menu.buildFromTemplate([
     {
-      label: `Agenti（${st.issueCount} 缺陷 · MCP ${st.mcpListening ? '就绪' : '离线'}）`,
+      label: `Agent One（${st.issueCount} 缺陷 · MCP ${st.mcpListening ? '就绪' : '离线'}）`,
       enabled: false,
     },
     { type: 'separator' },
@@ -319,7 +319,7 @@ function updateTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: '退出 Agenti',
+      label: '退出 Agent One',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -328,7 +328,7 @@ function updateTrayMenu(): void {
   ]);
   tray.setContextMenu(menu);
   tray.setToolTip(
-    `Agenti — ${st.running ? '监控运行中' : '监控已暂停'} · MCP ${st.mcpListening ? '就绪' : '离线'}`,
+    `Agent One — ${st.running ? '监控运行中' : '监控已暂停'} · MCP ${st.mcpListening ? '就绪' : '离线'}`,
   );
 }
 
@@ -375,9 +375,9 @@ function registerIpcHandlers(): void {
     try {
       const dateStr = new Date().toISOString().slice(0, 10);
       const res = await dialog.showSaveDialog(mainWindow || BrowserWindow.getFocusedWindow()!, {
-        title: '导出 Agenti 配置',
+        title: '导出 Agent One 配置',
         defaultPath: `agenti-config-${dateStr}.json`,
-        filters: [{ name: 'Agenti 配置 (JSON)', extensions: ['json'] }],
+        filters: [{ name: 'Agent One 配置 (JSON)', extensions: ['json'] }],
       });
       if (res.canceled || !res.filePath) {
         return { ok: true, canceled: true };
@@ -396,9 +396,9 @@ function registerIpcHandlers(): void {
     if (!store) return { ok: false, error: 'Store unavailable' };
     try {
       const res = await dialog.showOpenDialog(mainWindow || BrowserWindow.getFocusedWindow()!, {
-        title: '导入 Agenti 配置',
+        title: '导入 Agent One 配置',
         properties: ['openFile'],
-        filters: [{ name: 'Agenti 配置 (JSON)', extensions: ['json'] }],
+        filters: [{ name: 'Agent One 配置 (JSON)', extensions: ['json'] }],
       });
       if (res.canceled || !res.filePaths[0]) {
         return { ok: true, canceled: true };
@@ -840,7 +840,11 @@ const gotLock = smokeExitMs > 0 ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.setName('Agenti');
+  app.setName('Agent One');
+  if (smokeExitMs <= 0 && !app.commandLine.hasSwitch('user-data-dir')) {
+    // Preserve existing %APPDATA%/Agenti userData directory for seamless upgrades & MCP runtime compatibility
+    app.setPath('userData', path.join(app.getPath('appData'), 'Agenti'));
+  }
   if (smokeExitMs <= 0) {
     app.on('second-instance', () => showAndFocusMainWindow());
   }

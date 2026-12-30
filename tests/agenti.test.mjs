@@ -1082,7 +1082,7 @@ test('End-to-end AgentiMcpServer + agenti-mcp.mjs stdio bridge: auth, 20 tools, 
     const stoppedClient = spawnMcpBridge({ AGENTI_MCP_RUNTIME_FILE: runtimeFile });
     const stoppedResp = await stoppedClient.request('tools/list');
     assert.equal(stoppedResp.error.code, -32001);
-    assert.match(stoppedResp.error.message, /Agenti 未运行/);
+    assert.match(stoppedResp.error.message, /Agent One 未运行/);
     await stoppedClient.close();
   } finally {
     await mcpServer.stop().catch(() => undefined);
@@ -1388,7 +1388,7 @@ test('Review regressions: shared-library token kind match, decision resume, work
         arguments: { repoPath: outsideDir, files: ['a.txt'], message: 'hack' },
       });
       assert.equal(badRepoResp.result.isError, true);
-      assert.match(badRepoResp.result.structuredContent.error, /未在 Agenti 注册/);
+      assert.match(badRepoResp.result.structuredContent.error, /未在 Agent One 注册/);
 
       // 3 consecutive successful deploys must NOT increment deployRetries (stays 0, never trips maxDeployRetriesPerTask=1)
       for (const svcName of ['svc-a', 'svc-b', 'svc-c']) {

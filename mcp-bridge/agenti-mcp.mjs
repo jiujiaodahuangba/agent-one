@@ -40,23 +40,23 @@ function loadActiveRuntime() {
   if (!fs.existsSync(filePath)) {
     return {
       ok: false,
-      error: `Agenti 未运行（未找到 ${filePath}）。请先启动 Agenti 桌面应用后再调用 MCP 工具。`,
+      error: `Agent One 未运行（未找到 ${filePath}）。请先启动 Agent One 桌面应用后再调用 MCP 工具。`,
     };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     if (!parsed || typeof parsed.url !== 'string' || typeof parsed.token !== 'string') {
-      return { ok: false, error: 'Agenti mcp-runtime.json 格式无效，请重启 Agenti。' };
+      return { ok: false, error: 'Agent One mcp-runtime.json 格式无效，请重启 Agent One。' };
     }
     if (!isPidAlive(parsed.pid)) {
       return {
         ok: false,
-        error: `Agenti 进程已退出（过期 PID ${parsed.pid}）。请启动 Agenti 桌面应用后再调用 MCP 工具。`,
+        error: `Agent One 进程已退出（过期 PID ${parsed.pid}）。请启动 Agent One 桌面应用后再调用 MCP 工具。`,
       };
     }
     return { ok: true, runtime: parsed };
   } catch (err) {
-    return { ok: false, error: `读取 Agenti 运行时元数据失败: ${err.message}` };
+    return { ok: false, error: `读取 Agent One 运行时元数据失败: ${err.message}` };
   }
 }
 
@@ -115,7 +115,7 @@ async function handleJsonRpcMessage(msg) {
         id: msg.id,
         error: {
           code: -32002,
-          message: `连接 Agenti 本地 MCP Server 失败（请确认 Agenti 正在运行）: ${err.message}`,
+          message: `连接 Agent One 本地 MCP Server 失败（请确认 Agent One 正在运行）: ${err.message}`,
         },
       });
     }

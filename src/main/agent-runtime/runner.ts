@@ -1934,7 +1934,7 @@ function parseMcpResponseJson(rawBody: string): Record<string, any> | null {
 export async function interruptT3Thread(
   agent: AgentConfig,
   sessionId: string,
-  reason = '用户在 Agenti 点击停止任务',
+  reason = '用户在 Agent One 点击停止任务',
 ): Promise<{ ok: boolean; error?: string }> {
   const tid = (sessionId || '').trim();
   if (!tid) return { ok: false, error: '缺少 T3 Code 线程 ID' };

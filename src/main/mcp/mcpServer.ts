@@ -110,7 +110,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'agent_get_context',
     description:
-      '获取当前 Agenti 任务线程绑定上下文：有效闭环级别 (autonomyLevel)、安全门禁配置、绑定缺陷摘要、关联服务资产与团队分工指派表（绝不返回任何明文凭据）。',
+      '获取当前 Agent One 任务线程绑定上下文：有效闭环级别 (autonomyLevel)、安全门禁配置、绑定缺陷摘要、关联服务资产与团队分工指派表（绝不返回任何明文凭据）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -140,7 +140,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         issueKey: { type: 'string', description: '缺陷完整 key 或短编号（如 "10185" 或 "#10185"）' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
       },
       required: ['issueKey'],
     },
@@ -152,7 +152,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         issueKey: { type: 'string', description: '缺陷完整 key 或短编号' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
       },
       required: ['issueKey'],
     },
@@ -167,7 +167,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         park: { type: 'boolean', description: 'true=挂起，false=恢复' },
         note: { type: 'string', description: '挂起备注原因（可选）' },
         resumeAt: { type: 'string', description: '自动恢复时间 ISO 字符串（可选）' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
       },
       required: ['issueKey', 'park'],
     },
@@ -187,7 +187,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         mailto: { type: 'array', items: { type: 'string' }, description: '抄送人账号列表' },
         comment: { type: 'string', description: '清晰结构化的中文修复流转备注' },
         closeIssue: { type: 'boolean', description: 'GitHub/GitLab 解决时是否同时关闭' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['issueKey', 'comment'],
@@ -205,7 +205,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         assignedTo: { type: 'string', description: '直接指定目标账号（若未传 role）' },
         mailto: { type: 'array', items: { type: 'string' }, description: '抄送人账号列表' },
         comment: { type: 'string', description: '清晰的中文转派说明备注' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['issueKey', 'comment'],
@@ -224,7 +224,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
           description: '可选：限定扫描范围的服务 ID 或名称列表，留空扫描全部已启用服务',
         },
         isWorktree: { type: 'boolean', description: '可选：当前是否处于未合并的独立 Worktree 分支' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
       },
     },
   },
@@ -235,7 +235,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         workDir: { type: 'string', description: '本地仓库目录路径（留空默认取当前任务工作区）' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
       },
     },
   },
@@ -254,7 +254,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         },
         message: { type: 'string', description: '清晰的中文或规范 commit message' },
         push: { type: 'boolean', description: '是否提交后推送到远端（默认 true）' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['files', 'message'],
@@ -303,7 +303,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         skipBuild: { type: 'boolean', description: '跳过构建直接使用最新本地产物（默认 false）' },
         skipHealthCheck: { type: 'boolean', description: '跳过健康校验（默认 false）' },
         installLocally: { type: 'boolean', description: '仅本地构建/安装（例如 Maven 公共依赖库 mvn install）' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['service'],
@@ -352,7 +352,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         service: { type: 'string', description: '服务 ID 或名称' },
         latest: { type: 'boolean', description: '回滚至最近一份备份' },
         backupName: { type: 'string', description: '指定备份文件名/版本名' },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
         approvalToken: { type: 'string', description: '人工审批通过后下发的一次性审批令牌' },
       },
       required: ['service'],
@@ -361,7 +361,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'agent_request_approval',
     description:
-      '当遇到需求歧义、高危决策或需要人工确认方案时，主动在 Agenti 线程与桌面浮窗发起非阻塞人工审批请求，随后结束本轮等待用户审批后自动恢复会话。若需用户从多个方案（如 方案 A / 方案 B / 方案 C）中单选，请务必传入 options[]，以便桌面浮窗与卡片直接显示可点击选项。',
+      '当遇到需求歧义、高危决策或需要人工确认方案时，主动在 Agent One 线程与桌面浮窗发起非阻塞人工审批请求，随后结束本轮等待用户审批后自动恢复会话。若需用户从多个方案（如 方案 A / 方案 B / 方案 C）中单选，请务必传入 options[]，以便桌面浮窗与卡片直接显示可点击选项。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -391,7 +391,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
             required: ['label'],
           },
         },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
       },
       required: ['title', 'reason'],
     },
@@ -399,7 +399,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'agent_save_memory',
     description:
-      '将对话中学到的可复用团队习惯、分工指派偏好、构建/发版注意事项沉淀为 Agenti 记忆（默认生成待确认建议卡；用户明确说“记住/以后都这样”时可传 applyImmediately: true 直接写入）。',
+      '将对话中学到的可复用团队习惯、分工指派偏好、构建/发版注意事项沉淀为 Agent One 记忆（默认生成待确认建议卡；用户明确说“记住/以后都这样”时可传 applyImmediately: true 直接写入）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -414,7 +414,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
           type: 'boolean',
           description: '是否直接追加进 Agent 记忆（仅当用户明确要求记住时设为 true，默认 false 生成建议卡）',
         },
-        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
+        taskId: { type: 'string', description: '可选：当前 Agent One 任务线程 ID' },
       },
       required: ['rule'],
     },
@@ -593,7 +593,7 @@ export class AgentiMcpServer {
     const urlPath = (req.url || '').split('?')[0];
     if (req.method === 'GET' && urlPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, service: 'Agenti Local MCP Server', tools: AGENTI_MCP_TOOLS.length }));
+      res.end(JSON.stringify({ ok: true, service: 'Agent One Local MCP Server', tools: AGENTI_MCP_TOOLS.length }));
       return;
     }
 
@@ -1120,7 +1120,7 @@ export class AgentiMcpServer {
         }
         if (!isAllowedWorkspaceRepo(workDir, cfg, task)) {
           return {
-            payload: { ok: false, error: `目录不在 Agenti 已注册的工作区白名单内: ${workDir}` },
+            payload: { ok: false, error: `目录不在 Agent One 已注册的工作区白名单内: ${workDir}` },
             isError: true,
           };
         }
@@ -1142,7 +1142,7 @@ export class AgentiMcpServer {
         }
         if (!isAllowedWorkspaceRepo(repoPath, cfg, task)) {
           return {
-            payload: { ok: false, error: `拒绝提交未在 Agenti 注册的外部目录: ${repoPath}` },
+            payload: { ok: false, error: `拒绝提交未在 Agent One 注册的外部目录: ${repoPath}` },
             isError: true,
           };
         }

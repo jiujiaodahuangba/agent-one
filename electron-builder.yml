@@ -1,6 +1,6 @@
 appId: com.local.agenti
-productName: Agenti
-copyright: Copyright © 2026 Agenti
+productName: Agent One
+copyright: Copyright © 2026 Agent One
 afterPack: scripts/after-pack.cjs
 directories:
   output: release
@@ -19,7 +19,7 @@ win:
       arch:
         - x64
   icon: assets/icon.ico
-  artifactName: Agenti-Setup-${version}.${ext}
+  artifactName: Agent-One-Setup-${version}.${ext}
   signAndEditExecutable: false
 nsis:
   oneClick: false
@@ -27,7 +27,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Agenti
+  shortcutName: Agent One
   installerIcon: assets/icon.ico
   uninstallerIcon: assets/icon.ico
   installerLanguages:

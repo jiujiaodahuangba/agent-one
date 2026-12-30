@@ -737,7 +737,7 @@ export class SourceManager {
           };
         }
         try {
-          const reqHeaders: Record<string, string> = { 'User-Agent': 'Agenti' };
+          const reqHeaders: Record<string, string> = { 'User-Agent': 'AgentOne' };
           if (authOrigin && new URL(ref.value).origin === authOrigin) {
             Object.assign(reqHeaders, authHeaders);
           }
@@ -1376,7 +1376,7 @@ export class SourceManager {
     const repo = (source.githubRepo || '').trim();
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'Agenti',
+      'User-Agent': 'AgentOne',
     };
     if (source.githubToken?.trim()) {
       headers.Authorization = `Bearer ${source.githubToken.trim()}`;
@@ -1490,7 +1490,7 @@ export class SourceManager {
 
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'Agenti',
+      'User-Agent': 'AgentOne',
     };
     if (source.githubToken?.trim()) {
       headers.Authorization = `Bearer ${source.githubToken.trim()}`;
@@ -1747,7 +1747,7 @@ export class SourceManager {
     }
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'Agenti',
+      'User-Agent': 'AgentOne',
     };
     if (source.githubToken?.trim()) {
       headers.Authorization = `Bearer ${source.githubToken.trim()}`;
@@ -2336,7 +2336,7 @@ export class SourceManager {
 
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'Agenti',
+      'User-Agent': 'AgentOne',
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     };

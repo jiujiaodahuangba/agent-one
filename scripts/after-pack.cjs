@@ -42,12 +42,12 @@ exports.default = async function afterPack(context) {
     vi.setFileVersion(versionParts[0] || 0, versionParts[1] || 1, versionParts[2] || 0, 0, langInfo.lang);
     vi.setProductVersion(versionParts[0] || 0, versionParts[1] || 1, versionParts[2] || 0, 0, langInfo.lang);
     vi.setStringValues(langInfo, {
-      CompanyName: 'Agenti',
-      FileDescription: 'Agenti Delivery Agent Workbench',
-      ProductName: 'Agenti',
-      InternalName: 'Agenti',
+      CompanyName: 'Agent One',
+      FileDescription: 'Agent One — Delivery Agent Workbench',
+      ProductName: 'Agent One',
+      InternalName: 'Agent One',
       OriginalFilename: exeName,
-      LegalCopyright: 'Copyright © 2026 Agenti',
+      LegalCopyright: 'Copyright © 2026 Agent One',
     });
     vi.outputToResourceEntries(res.entries);
   }

@@ -91,7 +91,7 @@ export function TemplatesTeamView({
       id: `tpl-custom-${Date.now().toString(36)}`,
       name: `自定义交付模板 ${draft.dispatch.promptTemplates.length + 1}`,
       description: '适用于特定业务线或团队工作流',
-      content: '请结合 Agenti MCP 工具链完成排查与交付...',
+      content: '请结合 Agent One MCP 工具链完成排查与交付...',
       builtin: false,
     };
     mutate((c) => ({

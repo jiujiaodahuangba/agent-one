@@ -3,9 +3,9 @@ name: agenti
 description: Unified local R&D delivery agent workbench (multi-source issues, dependency impact detection, multi-stack Java/Frontend/Node build & deploy, policy-gated git push & issue handoff) exposed via built-in local MCP Server.
 ---
 
-# Agenti MCP Bridge & Delivery Guide
+# Agent One MCP Bridge & Delivery Guide
 
-Agenti runs a loopback-only local MCP Server (`127.0.0.1` + per-launch Bearer token) bound to the desktop app lifecycle.
+Agent One runs a loopback-only local MCP Server (`127.0.0.1` + per-launch Bearer token) bound to the desktop app lifecycle.
 
 ## Standard MCP Client Setup (`stdio`)
 
@@ -34,4 +34,4 @@ Point your Coding Agent (T3 Code, Codex, Claude Code, Antigravity, CodeBuddy, Cu
 When a write tool returns `{ "status": "waiting_approval", "approvalId": "..." }`:
 1. Summarize your findings, proposed changes, and pending action clearly.
 2. End your current turn cleanly (do NOT poll or loop).
-3. Once the user approves in Agenti, Agenti automatically resumes your session with a scoped one-time `approvalToken`. Pass that `approvalToken` when re-invoking the gated tool.
+3. Once the user approves in Agent One, Agent One automatically resumes your session with a scoped one-time `approvalToken`. Pass that `approvalToken` when re-invoking the gated tool.

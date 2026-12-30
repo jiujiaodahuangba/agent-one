@@ -3,14 +3,14 @@ import type { PromptTemplateItem } from './types';
 export const DEFAULT_PROMPT_TEMPLATE_ID = 'tpl-full-auto';
 
 export const FULL_AUTO_MCP_TEMPLATE = [
-  '请作为资深研发交付工程师排查并闭环处理当前缺陷，优先通过内置 **Agenti MCP 工具链**完成确定性操作（严禁绕过 MCP 强行执行 `git push --force` 或猜测明文凭据）：',
+  '请作为资深研发交付工程师排查并闭环处理当前缺陷，优先通过内置 **Agent One MCP 工具链**完成确定性操作（严禁绕过 MCP 强行执行 `git push --force` 或猜测明文凭据）：',
   '1. **获取上下文与定根因**：先调用 `agent_get_context`（了解本任务有效闭环等级、安全门禁、关联服务与分工指派表），结合缺陷描述、流转历史、已下载的本地截图和代码仓库准确定位根因；',
   '2. **最小侵入修复与验证**：仅修改与本缺陷直接相关的代码，运行必要的编译/单元测试确保通过；若发现需求有歧义、涉及高危数据变更或定位不明确，直接调用 `agent_request_approval` 请人工决策并结束本轮等待；',
   '3. **自动识别影响范围与依赖顺序**：修改完成后务必调用 `workspace_detect_impact`，核对受影响的 Java/前端/Node 服务列表、拓扑发布顺序与风险信号 (`riskSignals`)；',
   '4. **精准提交与受控发版**：',
   '   - 调用 `workspace_commit_push` 仅提交本缺陷明确修改的 `files[]` 并推送；',
   '   - 如涉及可发布服务，按 `releasePlan` 拓扑顺序依次调用 `deploy_dry_run`（必要时）和 `deploy_run` 执行构建、发布与健康校验；若发版失败，可根据返回的 `failedStep` 与 `tailLog` 或调用 `deploy_logs` 自愈排查；',
-  '   - **遇到审批拦截 (`status: "waiting_approval"`)**：请立即清晰汇总当前进度、改动说明与待审批事项后结束本轮，等待用户在 Agenti 界面审批后自动唤醒本会话继续执行；',
+  '   - **遇到审批拦截 (`status: "waiting_approval"`)**：请立即清晰汇总当前进度、改动说明与待审批事项后结束本轮，等待用户在 Agent One 界面审批后自动唤醒本会话继续执行；',
   '5. **平台闭环流转**：',
   '   - 本端修复并校验通过：调用 `issue_resolve` 写入结构清晰、测试同学可直接照做复测的中文备注并指派给复测人；',
   '   - 定位后需转交其他分工（产品/前端/后端/运维等）：调用 `issue_assign`（可传 `role` 自动匹配分工表）写明根因线索与待配合事项；',
@@ -37,7 +37,7 @@ export function createDefaultPromptTemplates(): PromptTemplateItem[] {
     {
       id: DEFAULT_PROMPT_TEMPLATE_ID,
       name: '全自动闭环（MCP 自主修复 + 发版 + 流转）',
-      description: 'Agent 自主编排 Agenti MCP 工具链完成修复、影响识别、推送、拓扑发版与缺陷流转，触碰门禁自动停下待审批。',
+      description: 'Agent 自主编排 Agent One MCP 工具链完成修复、影响识别、推送、拓扑发版与缺陷流转，触碰门禁自动停下待审批。',
       content: FULL_AUTO_MCP_TEMPLATE,
       builtin: true,
     },

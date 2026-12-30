@@ -247,7 +247,7 @@ export function SettingsView({
             />
             <SettingsRow
               title="开机自启动"
-              description="登录系统时自动启动 Agenti"
+              description="登录系统时自动启动 Agent One"
               control={
                 <ToggleSwitch
                   checked={draft.app.openAtLogin}
@@ -472,7 +472,7 @@ export function SettingsView({
 
       {confirmImportOpen && (
         <ConfirmDialog
-          title="导入 Agenti 配置"
+          title="导入 Agent One 配置"
           description="将从所选 JSON 文件导入配置并覆盖当前设置（若导出时未勾选「含凭据」，同 ID 的已有密码与 Token 会被保留）。建议先点击「一键导出」留存备份，是否继续选择文件？"
           confirmLabel="选择配置文件"
           onCancel={() => setConfirmImportOpen(false)}

@@ -391,7 +391,7 @@ export class AppStore {
 
   exportConfigBundle(includeSecrets = true): {
     bundle: {
-      app: 'Agenti';
+      app: 'Agent One';
       version: 1;
       exportedAt: string;
       includeSecrets: boolean;
@@ -438,7 +438,7 @@ export class AppStore {
     };
     return {
       bundle: {
-        app: 'Agenti',
+        app: 'Agent One',
         version: 1,
         exportedAt: new Date().toISOString(),
         includeSecrets,
@@ -478,7 +478,7 @@ export class AppStore {
       'agentMemory',
     ];
     if (!validKeys.some((k) => k in rawConfig)) {
-      return { ok: false, error: '未识别到有效的 Agenti 配置字段' };
+      return { ok: false, error: '未识别到有效的 Agent One 配置字段' };
     }
 
     const includeSecrets = hasBundleWrapper ? obj.includeSecrets !== false : true;

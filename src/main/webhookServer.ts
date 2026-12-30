@@ -37,7 +37,7 @@ export class WebhookServer {
       const srv = http.createServer((req, res) => {
         if (req.method === 'GET' && req.url === '/health') {
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: true, service: 'Agenti Webhook Receiver' }));
+          res.end(JSON.stringify({ ok: true, service: 'Agent One Webhook Receiver' }));
           return;
         }
         if (req.method !== 'POST' || !req.url?.startsWith('/webhook')) {

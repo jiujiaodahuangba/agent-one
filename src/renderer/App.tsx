@@ -269,7 +269,7 @@ export function App() {
         className="app-frame"
         style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}
       >
-        正在唤醒 Agenti...
+        正在唤醒 Agent One...
       </div>
     );
   }
@@ -296,7 +296,7 @@ export function App() {
                 />
               </svg>
             </span>
-            <span className="topbar-brand-name">Agenti</span>
+            <span className="topbar-brand-name">Agent One</span>
           </button>
 
           <button
