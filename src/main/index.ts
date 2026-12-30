@@ -803,11 +803,22 @@ if (!gotLock) {
         onTaskFinished: (task) => {
           const cfg = store!.getConfig();
           if (!cfg.toast.notifyOnTaskFinished) return;
+          // 主窗口正在前台聚焦时不再弹桌面浮窗遮挡当前对话，仅在后台/最小化时提醒
+          if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) {
+            return;
+          }
+          const isChat = task.issueKey.startsWith('chat:');
           toastManager.show({
             id: `task-${task.id}-${Date.now()}`,
             kind: 'task',
-            title: task.status === 'completed' ? 'AI 交付任务已完成' : 'AI 交付任务失败',
-            subtitle: `${task.agentName} · #${task.externalId}`,
+            title: isChat
+              ? task.status === 'completed'
+                ? 'Agent 已回复'
+                : 'Agent 执行失败'
+              : task.status === 'completed'
+                ? 'AI 交付任务已完成'
+                : 'AI 交付任务失败',
+            subtitle: isChat ? `${task.agentName} · Agent 对话` : `${task.agentName} · #${task.externalId}`,
             durationSeconds: cfg.toast.durationSeconds,
             playSound: cfg.toast.playSound,
             theme: resolveTheme(cfg.app.theme),

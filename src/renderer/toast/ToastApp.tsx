@@ -134,10 +134,15 @@ export function ToastApp() {
           {payload.kind === 'task' && payload.taskEvent && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontWeight: 650 }}>
-                #{payload.taskEvent.externalId} {payload.taskEvent.issueTitle}
+                {payload.taskEvent.issueKey.startsWith('chat:')
+                  ? payload.taskEvent.issueTitle
+                  : `#${payload.taskEvent.externalId} ${payload.taskEvent.issueTitle}`}
               </div>
-              <div style={{ color: 'var(--text-secondary)' }}>
-                {payload.taskEvent.error || payload.taskEvent.summary || '任务已结束，点击查看详情。'}
+              <div style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                {(payload.taskEvent.error || payload.taskEvent.summary || '任务已结束，点击查看详情。').replace(
+                  /`+/g,
+                  '',
+                )}
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
                 <button
@@ -145,7 +150,7 @@ export function ToastApp() {
                   className="btn btn-sm btn-primary"
                   onClick={() => window.agenti.toastOpenTask(payload.taskEvent!.taskId)}
                 >
-                  打开交付线程
+                  打开对话线程
                 </button>
               </div>
             </div>

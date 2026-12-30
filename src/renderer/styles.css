@@ -2288,26 +2288,34 @@ textarea {
 /* ============================================================================
    Soft Glass Floating Desktop Toast
    ============================================================================ */
+html.toast-page,
+html.toast-page body,
+html.toast-page #root {
+  background: transparent !important;
+}
+
 .toast-root {
   width: 100%;
   height: 100%;
-  padding: 8px;
+  padding: 12px;
   background: transparent;
 }
 
 .toast-card {
   width: 100%;
   height: 100%;
-  background: var(--glass-card-strong);
+  background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(24px) saturate(175%);
   -webkit-backdrop-filter: blur(24px) saturate(175%);
-  border: 1px solid var(--glass-border);
+  border: 1px solid rgba(15, 23, 42, 0.1);
   border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-lg), var(--glass-highlight);
+  box-shadow: 0 10px 26px -6px rgba(15, 23, 42, 0.2), 0 2px 6px rgba(15, 23, 42, 0.08), var(--glass-highlight);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 [data-theme='dark'] .toast-card {
+  background: rgba(18, 25, 42, 0.94);
   border-color: var(--border-strong);
+  box-shadow: 0 12px 30px -6px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
