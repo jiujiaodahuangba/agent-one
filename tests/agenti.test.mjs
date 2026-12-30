@@ -26,6 +26,7 @@ const triageMod = await import('../dist-electron/main/triageEngine.js');
 const memoryMod = await import('../dist-electron/main/memoryExtractor.js');
 const mcpRegMod = await import('../dist-electron/main/agent-runtime/mcpRegistrar.js');
 const runnerMod = await import('../dist-electron/main/agent-runtime/runner.js');
+const timelineMod = await import('../dist-electron/shared/issueTimeline.js');
 
 const {
   DEFAULT_SAFETY_GATES,
@@ -1632,6 +1633,111 @@ test('Proactive autonomy engines: A(triage), B(log highlight), C(memory extracti
     mcpServerListening: true,
   });
   assert.equal(customCheck.registered, false);
+});
+
+const { buildMergedIssueTimeline, summarizeIssueTimeline } = timelineMod.default || timelineMod;
+
+// ============================================================================
+// 11. Per-Bug Processing Timeline Merge, Dedup & Summary
+// ============================================================================
+test('buildMergedIssueTimeline merges persisted events with legacy tasks/deploys/approvals without duplicates', () => {
+  const issueKey = 'src1:10086';
+  const snap = {
+    issueEvents: {
+      [issueKey]: [
+        {
+          id: 'ev-commit',
+          issueKey,
+          kind: 'commit_push',
+          status: 'success',
+          title: '已提交并推送代码（2 个文件）',
+          summary: 'fix: repair export bug',
+          taskId: 't1',
+          createdAt: '2026-12-30T08:05:00.000Z',
+          meta: { branch: 'main', commitHash: 'abcdef123456', pushed: true, files: ['a.ts', 'b.ts'] },
+        },
+        {
+          id: 'ev-deploy',
+          issueKey,
+          kind: 'deploy',
+          status: 'success',
+          title: '发布测试版本：api',
+          summary: 'deployed ok',
+          taskId: 't1',
+          createdAt: '2026-12-30T08:10:00.000Z',
+          meta: { serviceName: 'api', backupName: 'api-bak-1' },
+        },
+        {
+          id: 'ev-resolve',
+          issueKey,
+          kind: 'resolve',
+          status: 'success',
+          title: '已标记修复 → QA',
+          summary: '已发布测试环境，请复测',
+          taskId: 't1',
+          createdAt: '2026-12-30T08:15:00.000Z',
+          meta: { assignedTo: 'QA', resolution: 'fixed', resolvedBuild: 'trunk', consumed: 0.5 },
+        },
+      ],
+    },
+    tasks: [
+      {
+        id: 't1',
+        issueKey,
+        agentName: 'T3 Code',
+        mode: 'worktree-fix',
+        autonomyLevel: 'full-auto',
+        status: 'completed',
+        createdAt: '2026-12-30T08:00:00.000Z',
+        updatedAt: '2026-12-30T08:16:00.000Z',
+        deployments: [
+          {
+            id: 'dep1',
+            taskId: 't1',
+            serviceId: 's1',
+            serviceName: 'api',
+            stack: 'maven',
+            action: 'deploy',
+            status: 'success',
+            steps: [],
+            startedAt: '2026-12-30T08:09:00.000Z',
+            finishedAt: '2026-12-30T08:10:00.000Z',
+          },
+        ],
+      },
+    ],
+    approvals: [
+      {
+        id: 'apr1',
+        taskId: 't1',
+        title: '确认发布 api',
+        reason: '策略门禁',
+        status: 'approved',
+        createdAt: '2026-12-30T08:07:00.000Z',
+        decidedAt: '2026-12-30T08:08:00.000Z',
+      },
+    ],
+    recentDeployments: [],
+  };
+
+  const timeline = buildMergedIssueTimeline(issueKey, snap);
+  // Persisted deploy for 'api' must NOT be duplicated by legacy dep1
+  assert.equal(timeline.filter((e) => e.kind === 'deploy').length, 1);
+  // Historical dispatch, approval_request, approval_decision, task_finished reconstructed cleanly
+  assert.equal(timeline.filter((e) => e.kind === 'dispatched').length, 1);
+  assert.equal(timeline.filter((e) => e.kind === 'approval_request').length, 1);
+  assert.equal(timeline.filter((e) => e.kind === 'approval_decision').length, 1);
+  assert.equal(timeline.filter((e) => e.kind === 'task_finished').length, 1);
+  // Chronological sort: dispatched (08:00) -> commit_push (08:05) -> ... -> task_finished (08:16)
+  assert.equal(timeline[0].kind, 'dispatched');
+  assert.equal(timeline[timeline.length - 1].kind, 'task_finished');
+
+  const summary = summarizeIssueTimeline(timeline);
+  assert.equal(summary.commits, 1);
+  assert.equal(summary.pushes, 1);
+  assert.equal(summary.deploys, 1);
+  assert.equal(summary.resolved, true);
+  assert.equal(summary.lastAssignedTo, 'QA');
 });
 
 // ============================================================================

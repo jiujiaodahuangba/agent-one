@@ -24,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { parseUnifiedDiffLines } from '../../shared/codeHighlight';
+import { buildMergedIssueTimeline } from '../../shared/issueTimeline';
 import {
   formatAutonomyLabel,
   formatDuration,
@@ -45,6 +46,7 @@ import type {
 } from '../../shared/types';
 import { ComposerControlBar } from './ComposerControlBar';
 import { IssueHandoffModal } from './IssueHandoffModal';
+import { IssueTimelineCard } from './IssueTimelineCard';
 import { MarkdownView } from './MarkdownView';
 import { ConfirmDialog, DeployStepper, NoticeBanner, StatusPill } from './UiPrimitives';
 
@@ -196,6 +198,14 @@ export function ThreadView({
     () => approvals.filter((a) => a.taskId === task.id),
     [approvals, task.id],
   );
+  const issueTimeline = useMemo(
+    () =>
+      task.issueKey && !task.issueKey.startsWith('chat:')
+        ? buildMergedIssueTimeline(task.issueKey, snapshot)
+        : [],
+    [task.issueKey, snapshot.issueEvents, snapshot.tasks, snapshot.approvals, snapshot.recentDeployments],
+  );
+
   const pendingApprovals = useMemo(
     () => taskApprovals.filter((a) => a.status === 'pending'),
     [taskApprovals],
@@ -422,6 +432,15 @@ export function ThreadView({
         <div className="thread-messages-inner">
         {notice && (
           <NoticeBanner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />
+        )}
+
+        {/* 0. Cross-thread Bug Lifecycle History (collapsible summary card) */}
+        {issueTimeline.length > 0 && (
+          <IssueTimelineCard
+            events={issueTimeline}
+            defaultCollapsed
+            compact
+          />
         )}
 
         {/* 1. Structured Pending Approval Cards */}

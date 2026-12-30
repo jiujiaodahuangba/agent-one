@@ -276,6 +276,7 @@ export class AgentiOrchestrator {
       recentDeployments: this.store.getRecentDeployments(),
       serviceAlerts: this.store.getServiceAlerts(),
       memorySuggestions: this.store.getMemorySuggestions(),
+      issueEvents: this.store.getIssueEvents(),
       mcpClientStatuses: inspectMcpClientRegistrations(this.bridgeScriptPath),
       logs: this.store.getLogs(),
       status: this.getStatus(),
@@ -446,6 +447,19 @@ export class AgentiOrchestrator {
 
     const decision = triageIncomingIssue(issue, cfg);
     if (!decision.shouldDispatch) return;
+
+    this.store.appendIssueEvent(issue.key, {
+      kind: 'triaged',
+      status: decision.confidence === 'high' ? 'info' : 'warn',
+      title: `自动分诊：${decision.confidence === 'high' ? '高置信度接单' : decision.confidence === 'medium' ? '中置信度接单' : '降级为只读研判'}`,
+      summary: decision.reason,
+      actor: 'Agenti 自动分诊',
+      meta: {
+        via: 'auto',
+        mode: decision.workMode,
+        autonomyLevel: decision.autonomyLevel,
+      },
+    });
 
     this.store.addLog(
       'info',
@@ -803,6 +817,24 @@ export class AgentiOrchestrator {
         );
       }
       this.store.addLog('success', 'source', `缺陷 #${issue.externalId} ${req.action} 流转成功`);
+      this.store.appendIssueEvent(issue.key, {
+        kind: req.action === 'resolve' ? 'resolve' : 'assign',
+        status: 'success',
+        title:
+          req.action === 'resolve'
+            ? `已标记修复${req.assignedToLabel || req.assignedTo ? ` → ${req.assignedToLabel || req.assignedTo}` : ''}`
+            : `已指派给 ${req.assignedToLabel || req.assignedTo || '-'}`,
+        summary: req.comment?.trim() || result.message || '流转成功',
+        taskId: req.taskId,
+        actor: req.taskId ? 'Agent (MCP)' : '手动操作',
+        meta: {
+          assignedTo: req.assignedToLabel || req.assignedTo,
+          resolution: req.resolution,
+          resolvedBuild: req.resolvedBuild,
+          consumed: req.consumed,
+          via: result.usedWebFormFallback ? 'web-form' : req.taskId ? 'mcp' : 'manual',
+        },
+      });
       if (req.taskId) {
         const task = this.store.getTask(req.taskId);
         if (task) {
@@ -815,6 +847,20 @@ export class AgentiOrchestrator {
           this.store.upsertTask(task);
         }
       }
+      this.emitState();
+    } else {
+      this.store.appendIssueEvent(issue.key, {
+        kind: req.action === 'resolve' ? 'resolve' : 'assign',
+        status: 'error',
+        title: `缺陷${req.action === 'resolve' ? '修复回写' : '指派'}失败`,
+        summary: result.error || '流转失败',
+        taskId: req.taskId,
+        actor: req.taskId ? 'Agent (MCP)' : '手动操作',
+        meta: {
+          assignedTo: req.assignedToLabel || req.assignedTo,
+          via: req.taskId ? 'mcp' : 'manual',
+        },
+      });
       this.emitState();
     }
     return result;
@@ -926,6 +972,26 @@ export class AgentiOrchestrator {
 
     this.applyPreDispatchMcpCheck(task, agent);
     this.store.upsertTask(task);
+    this.store.appendIssueEvent(issue.key, {
+      kind: 'dispatched',
+      status: 'info',
+      title: `派发给 ${agent.name}`,
+      summary: primaryService
+        ? `目标服务：${primaryService.displayName || primaryService.name}${rule ? ` · 规则「${rule.name}」` : ''}`
+        : rule
+          ? `命中规则「${rule.name}」`
+          : `仓库：${repoPath}`,
+      taskId: task.id,
+      actor: agent.name,
+      meta: {
+        agentName: agent.name,
+        mode: task.mode,
+        autonomyLevel: task.autonomyLevel,
+        branch: task.branchName,
+        serviceName: primaryService?.displayName || primaryService?.name,
+        via: params.ruleId ? 'auto' : 'manual',
+      },
+    });
     this.emitState();
 
     this.enqueueTask(task.id, async () => {
@@ -1322,6 +1388,7 @@ export class AgentiOrchestrator {
         this.startT3Watcher(task.id);
       }
       if (task.status === 'completed') {
+        this.recordTaskFinishedEvent(task);
         this.cb.onTaskFinished?.(task);
       }
     } catch (err) {
@@ -1336,6 +1403,9 @@ export class AgentiOrchestrator {
       task.streamingText = undefined;
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
+      if (task.status === 'failed' || task.status === 'stopped') {
+        this.recordTaskFinishedEvent(task);
+      }
       if (task.status === 'failed') {
         this.cb.onTaskFinished?.(task);
       }
@@ -1343,6 +1413,20 @@ export class AgentiOrchestrator {
       this.abortControllers.delete(task.id);
       this.emitState();
     }
+  }
+
+  private recordTaskFinishedEvent(task: DeliveryTask): void {
+    if (!task.issueKey || task.issueKey.startsWith('chat:')) return;
+    const isOk = task.status === 'completed';
+    const isStopped = task.status === 'stopped';
+    this.store.appendIssueEvent(task.issueKey, {
+      kind: 'task_finished',
+      status: isOk ? 'success' : isStopped ? 'warn' : 'error',
+      title: isOk ? `${task.agentName} 执行完成` : isStopped ? `${task.agentName} 已停止` : `${task.agentName} 执行失败`,
+      summary: (task.error || task.summary || '').slice(0, 240) || undefined,
+      taskId: task.id,
+      actor: task.agentName,
+    });
   }
 
   private async runChatTaskInitial(
@@ -1569,6 +1653,7 @@ export class AgentiOrchestrator {
       this.store.upsertTask(task);
       this.emitState();
       if (prevStatus === 'running' && (task.status === 'completed' || task.status === 'failed')) {
+        this.recordTaskFinishedEvent(task);
         this.cb.onTaskFinished?.(task);
       }
       return { ok: true, task };
@@ -1589,6 +1674,7 @@ export class AgentiOrchestrator {
       task.streamingText = undefined;
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
+      this.recordTaskFinishedEvent(task);
       this.emitState();
     }
     return { ok: true };
@@ -1803,7 +1889,10 @@ export class AgentiOrchestrator {
         if (effectiveAgent.kind === 't3' && task.status === 'running' && task.sessionId) {
           this.startT3Watcher(task.id);
         }
-        if (task.status === 'completed') this.cb.onTaskFinished?.(task);
+        if (task.status === 'completed') {
+          this.recordTaskFinishedEvent(task);
+          this.cb.onTaskFinished?.(task);
+        }
       } catch (err) {
         task.status = isAbortError(err) ? 'stopped' : 'failed';
         task.phase = task.status;
@@ -1811,6 +1900,9 @@ export class AgentiOrchestrator {
         task.streamingText = undefined;
         task.updatedAt = new Date().toISOString();
         this.store.upsertTask(task);
+        if (task.status === 'failed' || task.status === 'stopped') {
+          this.recordTaskFinishedEvent(task);
+        }
         if (task.status === 'failed') this.cb.onTaskFinished?.(task);
       } finally {
         this.abortControllers.delete(task.id);
@@ -1920,6 +2012,17 @@ export class AgentiOrchestrator {
       return { ok: false, error: res.error || '批准失败' };
     }
     this.store.addLog('success', 'approval', `人工已批准审批 ${approvalId} (${res.record.title})`);
+    const approveTask = this.store.getTask(res.record.taskId);
+    if (approveTask?.issueKey && !approveTask.issueKey.startsWith('chat:')) {
+      this.store.appendIssueEvent(approveTask.issueKey, {
+        kind: 'approval_decision',
+        status: 'success',
+        title: `已批准：${res.record.title}`,
+        summary: userNote?.trim() || '签发一次性授权令牌并自动继续执行',
+        taskId: approveTask.id,
+        actor: '人工审批',
+      });
+    }
     if (userNote?.trim()) {
       this.captureMemoryFromUserInput(userNote, 'approval_note', res.record.taskId);
     }
@@ -1936,6 +2039,17 @@ export class AgentiOrchestrator {
       return { ok: false, error: res.error || '拒绝失败' };
     }
     this.store.addLog('warn', 'approval', `人工已拒绝审批 ${approvalId} (${res.record.title})`);
+    const rejectTask = this.store.getTask(res.record.taskId);
+    if (rejectTask?.issueKey && !rejectTask.issueKey.startsWith('chat:')) {
+      this.store.appendIssueEvent(rejectTask.issueKey, {
+        kind: 'approval_decision',
+        status: 'warn',
+        title: `已拒绝：${res.record.title}`,
+        summary: userNote?.trim() || '已拒绝该敏感操作并反馈给 AI',
+        taskId: rejectTask.id,
+        actor: '人工审批',
+      });
+    }
     if (userNote?.trim()) {
       this.captureMemoryFromUserInput(userNote, 'approval_note', res.record.taskId);
     }
@@ -2051,6 +2165,7 @@ export class AgentiOrchestrator {
           this.startT3Watcher(task.id);
         }
         if (task.status === 'completed' || task.status === 'failed') {
+          this.recordTaskFinishedEvent(task);
           this.cb.onTaskFinished?.(task);
         }
         this.abortControllers.delete(task.id);
@@ -2164,6 +2279,21 @@ export class AgentiOrchestrator {
       if (tDep) Object.assign(tDep, record);
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
+      if (task.issueKey && !task.issueKey.startsWith('chat:')) {
+        this.store.appendIssueEvent(task.issueKey, {
+          kind: 'deploy',
+          status: result.ok ? 'success' : 'error',
+          title: `发布测试版本：${service.displayName || service.name}`,
+          summary: result.summary,
+          taskId: task.id,
+          actor: task.agentName,
+          meta: {
+            serviceName: service.displayName || service.name,
+            backupName: result.backupName,
+            via: 'mcp',
+          },
+        });
+      }
     }
     this.emitState();
     return result;
@@ -2228,7 +2358,24 @@ export class AgentiOrchestrator {
         steps: [],
       };
     }
-    return this.releaseEngine.rollbackService(params.service, server, target);
+    const rollbackRes = await this.releaseEngine.rollbackService(params.service, server, target);
+    const rbTask = params.taskId ? this.store.getTask(params.taskId) : undefined;
+    if (rbTask?.issueKey && !rbTask.issueKey.startsWith('chat:')) {
+      this.store.appendIssueEvent(rbTask.issueKey, {
+        kind: 'rollback',
+        status: rollbackRes.ok ? 'success' : 'error',
+        title: `回滚服务：${params.service.displayName || params.service.name}`,
+        summary: rollbackRes.summary,
+        taskId: rbTask.id,
+        meta: {
+          serviceName: params.service.displayName || params.service.name,
+          backupName: target.name,
+          via: 'mcp',
+        },
+      });
+      this.emitState();
+    }
+    return rollbackRes;
   }
 
   async detectImpact(params: {
@@ -2317,6 +2464,16 @@ export class AgentiOrchestrator {
           task.phase = 'waiting_approval';
           task.updatedAt = new Date().toISOString();
           this.store.upsertTask(task);
+          if (task.issueKey && !task.issueKey.startsWith('chat:')) {
+            this.store.appendIssueEvent(task.issueKey, {
+              kind: 'approval_request',
+              status: 'warn',
+              title: `等待审批：${approval.title}`,
+              summary: approval.reason,
+              taskId: task.id,
+              actor: 'PolicyGate',
+            });
+          }
           this.emitState();
         }
         this.store.addLog('warn', 'approval', `任务 ${taskId} 等待人工审批: ${approval.title}`);
@@ -2374,6 +2531,29 @@ export class AgentiOrchestrator {
       listServiceBackups: (svc) => this.listServiceBackups(svc),
       rollbackService: (p) => this.rollbackService(p),
       isServiceBusy: (svc) => this.releaseEngine.isTargetBusy(svc),
+      onCommitPush: ({ taskId, issueKey, message, files, push, result, error }) => {
+        const targetKey = issueKey || (taskId ? this.store.getTask(taskId)?.issueKey : undefined);
+        if (!targetKey || targetKey.startsWith('chat:')) return;
+        this.store.appendIssueEvent(targetKey, {
+          kind: 'commit_push',
+          status: error ? 'error' : 'success',
+          title: error
+            ? `代码提交失败（${files.length} 个文件）`
+            : `已提交${result?.pushed ? '并推送' : ''}代码（${result?.committedFiles.length ?? files.length} 个文件）`,
+          summary: error || result?.summary || message,
+          detail: message,
+          taskId,
+          actor: taskId ? this.store.getTask(taskId)?.agentName || 'Agent' : 'Agent',
+          meta: {
+            branch: result?.branch,
+            commitHash: result?.commitHash,
+            pushed: result ? result.pushed : push,
+            files: result?.committedFiles || files,
+            via: 'mcp',
+          },
+        });
+        this.emitState();
+      },
       saveMemoryRule: (params) => {
         const res = this.store.addMemorySuggestion(params);
         if (res.duplicate) {

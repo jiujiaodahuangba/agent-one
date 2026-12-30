@@ -85,6 +85,16 @@ export interface AgentiMcpBackend {
     taskId?: string;
   }) => Promise<DeployResult>;
   isServiceBusy: (service: ServiceAsset) => boolean;
+  onCommitPush?: (info: {
+    taskId?: string;
+    issueKey?: string;
+    repoPath: string;
+    message: string;
+    files: string[];
+    push: boolean;
+    result?: SafeCommitPushResult;
+    error?: string;
+  }) => void;
   saveMemoryRule?: (params: {
     rule: string;
     category: MemorySuggestion['category'];
@@ -1163,13 +1173,36 @@ export class AgentiMcpServer {
           };
         }
 
-        const commitRes: SafeCommitPushResult = await commitAndPushSelectedFiles({
-          repoPath,
-          files,
-          message,
-          push,
-        });
-        return { payload: { ...commitRes } };
+        try {
+          const commitRes: SafeCommitPushResult = await commitAndPushSelectedFiles({
+            repoPath,
+            files,
+            message,
+            push,
+          });
+          this.backend.onCommitPush?.({
+            taskId: task?.id,
+            issueKey: reqCtx.issueKey || task?.issueKey,
+            repoPath,
+            message,
+            files,
+            push,
+            result: commitRes,
+          });
+          return { payload: { ...commitRes } };
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.backend.onCommitPush?.({
+            taskId: task?.id,
+            issueKey: reqCtx.issueKey || task?.issueKey,
+            repoPath,
+            message,
+            files,
+            push,
+            error: errMsg,
+          });
+          return { payload: { ok: false, error: errMsg }, isError: true };
+        }
       }
 
       case 'deploy_list_services': {

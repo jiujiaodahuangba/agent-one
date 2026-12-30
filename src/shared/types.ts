@@ -1115,6 +1115,52 @@ export interface DeployStreamLogPayload {
   entry: DeployLogEntry;
 }
 
+export type IssueTimelineEventKind =
+  | 'discovered'
+  | 'triaged'
+  | 'dispatched'
+  | 'commit_push'
+  | 'deploy'
+  | 'rollback'
+  | 'approval_request'
+  | 'approval_decision'
+  | 'resolve'
+  | 'assign'
+  | 'park'
+  | 'task_finished';
+
+export interface IssueTimelineEventMeta {
+  branch?: string;
+  commitHash?: string;
+  pushed?: boolean;
+  files?: string[];
+  serviceName?: string;
+  backupName?: string;
+  assignedTo?: string;
+  resolution?: string;
+  resolvedBuild?: string;
+  consumed?: number;
+  resumeAt?: string | null;
+  via?: 'manual' | 'mcp' | 'web-form' | 'agent' | 'auto';
+  mode?: DispatchMode;
+  autonomyLevel?: AutonomyLevel;
+  agentName?: string;
+}
+
+export interface IssueTimelineEvent {
+  id: string;
+  issueKey: string;
+  kind: IssueTimelineEventKind;
+  status: 'info' | 'success' | 'warn' | 'error';
+  title: string;
+  summary?: string;
+  detail?: string;
+  taskId?: string;
+  actor?: string;
+  createdAt: string;
+  meta?: IssueTimelineEventMeta;
+}
+
 export interface AgentiSnapshot {
   config: AppConfig;
   issues: IssueItem[];
@@ -1125,6 +1171,7 @@ export interface AgentiSnapshot {
   recentDeployments: TaskDeploymentRecord[];
   serviceAlerts: ServiceAlertRecord[];
   memorySuggestions: MemorySuggestion[];
+  issueEvents: Record<string, IssueTimelineEvent[]>;
   mcpClientStatuses: McpClientRegistrationStatus[];
   logs: LogEntry[];
   status: MonitorStatus;

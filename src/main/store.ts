@@ -16,6 +16,7 @@ import type {
   DeliveryTask,
   IssueItem,
   IssueSourceConfig,
+  IssueTimelineEvent,
   IssueUserOption,
   LegacyMigrationSummary,
   LogEntry,
@@ -228,6 +229,7 @@ interface PersistedData {
   recentDeployments: TaskDeploymentRecord[];
   serviceAlerts: ServiceAlertRecord[];
   memorySuggestions: MemorySuggestion[];
+  issueEvents: Record<string, IssueTimelineEvent[]>;
   logs: LogEntry[];
 }
 
@@ -300,6 +302,7 @@ export class AppStore {
           recentDeployments: Array.isArray(parsed.recentDeployments) ? parsed.recentDeployments.slice(0, 100) : [],
           serviceAlerts: Array.isArray(parsed.serviceAlerts) ? parsed.serviceAlerts.slice(0, 50) : [],
           memorySuggestions: Array.isArray(parsed.memorySuggestions) ? parsed.memorySuggestions.slice(0, 20) : [],
+          issueEvents: parsed.issueEvents && typeof parsed.issueEvents === 'object' ? parsed.issueEvents : {},
           logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 300) : [],
         };
       }
@@ -318,6 +321,7 @@ export class AppStore {
       recentDeployments: [],
       serviceAlerts: [],
       memorySuggestions: [],
+      issueEvents: {},
       logs: [],
     };
   }
@@ -668,6 +672,13 @@ export class AppStore {
       ...(resumeAt ? { resumeAt } : {}),
     };
     this.data.parkedIssues[issueKey] = info;
+    this.appendIssueEventInternal(issueKey, {
+      kind: 'park',
+      status: 'warn',
+      title: '已挂起缺陷',
+      summary: note?.trim() || (resumeAt ? '已设置定时恢复' : '暂停提醒与自动派发'),
+      meta: { resumeAt: resumeAt || null },
+    });
     this.persist();
     return info;
   }
@@ -675,8 +686,52 @@ export class AppStore {
   unparkIssue(issueKey: string): boolean {
     if (!this.data.parkedIssues[issueKey]) return false;
     delete this.data.parkedIssues[issueKey];
+    this.appendIssueEventInternal(issueKey, {
+      kind: 'park',
+      status: 'info',
+      title: '已恢复活跃',
+      summary: '重新回到待办队列',
+    });
     this.persist();
     return true;
+  }
+
+  // ---- Per-Issue Timeline Events ----
+  getIssueEvents(): Record<string, IssueTimelineEvent[]> {
+    return this.data.issueEvents;
+  }
+
+  private appendIssueEventInternal(
+    issueKey: string,
+    event: Omit<IssueTimelineEvent, 'id' | 'issueKey' | 'createdAt'> & { createdAt?: string },
+  ): IssueTimelineEvent | null {
+    if (!issueKey || issueKey.startsWith('chat:')) return null;
+    const item: IssueTimelineEvent = {
+      id: `iev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      issueKey,
+      createdAt: event.createdAt || new Date().toISOString(),
+      kind: event.kind,
+      status: event.status,
+      title: event.title,
+      ...(event.summary ? { summary: event.summary } : {}),
+      ...(event.detail ? { detail: event.detail } : {}),
+      ...(event.taskId ? { taskId: event.taskId } : {}),
+      ...(event.actor ? { actor: event.actor } : {}),
+      ...(event.meta ? { meta: event.meta } : {}),
+    };
+    const prev = Array.isArray(this.data.issueEvents[issueKey]) ? this.data.issueEvents[issueKey] : [];
+    const next = [...prev, item].slice(-60);
+    this.data.issueEvents[issueKey] = next;
+    return item;
+  }
+
+  appendIssueEvent(
+    issueKey: string,
+    event: Omit<IssueTimelineEvent, 'id' | 'issueKey' | 'createdAt'> & { createdAt?: string },
+  ): IssueTimelineEvent | null {
+    const item = this.appendIssueEventInternal(issueKey, event);
+    if (item) this.persist();
+    return item;
   }
 
   // ---- Workflow Prefs ----

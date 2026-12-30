@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatAutonomyLabel, formatModeShortLabel } from '../../shared/formatters';
+import { buildMergedIssueTimeline, summarizeIssueTimeline } from '../../shared/issueTimeline';
 import {
   collectIssueStatusOptions,
   collectPriorityOptions,
@@ -39,6 +40,7 @@ import type {
   IssueHandoffAction,
 } from '../../shared/types';
 import { IssueHandoffModal } from './IssueHandoffModal';
+import { IssueTimelineCard } from './IssueTimelineCard';
 import { EmptyState, ModalShell, NoticeBanner, StatusPill } from './UiPrimitives';
 
 export function InboxView({
@@ -158,6 +160,11 @@ export function InboxView({
   const selectedIssue = useMemo(
     () => issues.find((i) => i.key === selectedIssueKey) || visibleIssues[0] || null,
     [issues, selectedIssueKey, visibleIssues],
+  );
+
+  const selectedIssueTimeline = useMemo(
+    () => (selectedIssue ? buildMergedIssueTimeline(selectedIssue.key, snapshot) : []),
+    [selectedIssue?.key, snapshot.issueEvents, snapshot.tasks, snapshot.approvals, snapshot.recentDeployments],
   );
 
   useEffect(() => {
@@ -641,6 +648,7 @@ export function InboxView({
                   const t = taskByIssueKey.get(item.key);
                   const active = selectedIssue?.key === item.key;
                   const openState = isIssueOpen(item);
+                  const tlSummary = summarizeIssueTimeline(buildMergedIssueTimeline(item.key, snapshot));
                   return (
                     <div
                       key={item.key}
@@ -678,6 +686,14 @@ export function InboxView({
                         <span>· {item.assignee || '-'}</span>
                         <span>· {item.status}</span>
                       </div>
+                      {(tlSummary.commits > 0 || tlSummary.deploys > 0 || tlSummary.resolved || tlSummary.assigned) && (
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 6 }}>
+                          {tlSummary.commits > 0 && <StatusPill tone="purple">提交 {tlSummary.commits}</StatusPill>}
+                          {tlSummary.deploys > 0 && <StatusPill tone="accent">发版 {tlSummary.deploys}</StatusPill>}
+                          {tlSummary.resolved && <StatusPill tone="success">已修复</StatusPill>}
+                          {!tlSummary.resolved && tlSummary.assigned && <StatusPill tone="purple">已指派</StatusPill>}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -975,6 +991,12 @@ export function InboxView({
                     </div>
                   )}
                 </div>
+
+                {/* Per-Bug Lifecycle Timeline (dispatch -> commit/push -> deploy -> approval -> resolve/assign) */}
+                <IssueTimelineCard
+                  events={selectedIssueTimeline}
+                  onOpenTask={onOpenTask}
+                />
 
                 {/* Issue Description & Authenticated Screenshots */}
                 <div className="card">
