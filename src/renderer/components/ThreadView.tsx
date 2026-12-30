@@ -857,10 +857,10 @@ export function ThreadView({
             }}
           />
           <div className="composer-toolbar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <div className="composer-controls">
               <select
-                className="select select-sm"
-                style={{ width: 122 }}
+                className="select select-sm composer-select"
+                style={{ width: 102 }}
                 value={composerAgentId}
                 onChange={(e) => {
                   const nextId = e.target.value;
@@ -880,8 +880,8 @@ export function ThreadView({
               {selectedComposerAgent?.kind === 't3' &&
                 (selectedAgentHealth?.detectedProviders || []).length > 0 && (
                   <select
-                    className="select select-sm"
-                    style={{ width: 124 }}
+                    className="select select-sm composer-select"
+                    style={{ width: 110 }}
                     value={composerT3Provider}
                     title="切换 T3 Provider 实例并自动刷新可用模型"
                     onChange={(e) => {
@@ -893,7 +893,7 @@ export function ThreadView({
                       ]);
                     }}
                   >
-                    <option value="">T3 默认实例</option>
+                    <option value="">T3 默认</option>
                     {(selectedAgentHealth?.detectedProviders || []).map((p) => (
                       <option
                         key={p.value}
@@ -906,8 +906,8 @@ export function ThreadView({
                   </select>
                 )}
               <select
-                className="select select-sm"
-                style={{ width: 155 }}
+                className="select select-sm composer-select"
+                style={{ width: 146 }}
                 value={composerModel}
                 onChange={(e) => setComposerModel(e.target.value)}
               >
@@ -925,8 +925,8 @@ export function ThreadView({
                 ))}
               </select>
               <select
-                className="select select-sm"
-                style={{ width: 92 }}
+                className="select select-sm composer-select"
+                style={{ width: 78 }}
                 value={composerEffort || ''}
                 onChange={(e) =>
                   setComposerEffort(e.target.value as AgentConfig['reasoningEffort'])
@@ -939,18 +939,18 @@ export function ThreadView({
                 <option value="xhigh">XHigh</option>
               </select>
               <select
-                className="select select-sm"
-                style={{ width: 126 }}
+                className="select select-sm composer-select"
+                style={{ width: 98 }}
                 value={composerMode}
                 onChange={(e) => setComposerMode(e.target.value as DispatchMode)}
               >
-                <option value="worktree-fix">Worktree 修复</option>
-                <option value="current-branch-fix">当前分支修复</option>
-                <option value="analyze-only">仅分析定位</option>
+                <option value="worktree-fix">Worktree</option>
+                <option value="current-branch-fix">当前分支</option>
+                <option value="analyze-only">仅分析</option>
               </select>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <div className="composer-actions">
               <button
                 type="button"
                 className="btn btn-sm"

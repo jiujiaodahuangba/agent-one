@@ -1707,13 +1707,33 @@ textarea {
 
 .composer-toolbar {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 7px;
+  padding-top: 8px;
   border-top: 1px solid var(--border-subtle);
-  flex-wrap: nowrap;
-  overflow-x: auto;
+}
+
+.composer-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-select {
+  height: 28px;
+  padding: 2px 7px;
+  font-size: 11.75px;
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* ============================================================================
@@ -1959,7 +1979,7 @@ textarea {
 
 .agent-home-inner {
   width: 100%;
-  max-width: 880px;
+  max-width: 920px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;

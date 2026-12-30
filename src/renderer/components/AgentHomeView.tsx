@@ -292,10 +292,10 @@ export function AgentHomeView({
             />
 
             <div className="composer-toolbar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <div className="composer-controls">
                 <select
-                  className="select select-sm"
-                  style={{ width: 120 }}
+                  className="select select-sm composer-select"
+                  style={{ width: 102 }}
                   value={agentId}
                   onChange={(e) => {
                     const nextId = e.target.value;
@@ -318,8 +318,8 @@ export function AgentHomeView({
 
                 {selectedAgent?.kind === 't3' && (selectedHealth?.detectedProviders || []).length > 0 && (
                   <select
-                    className="select select-sm"
-                    style={{ width: 124 }}
+                    className="select select-sm composer-select"
+                    style={{ width: 110 }}
                     value={t3Provider}
                     title="切换 T3 Provider 实例并自动刷新可用模型"
                     onChange={(e) => {
@@ -329,7 +329,7 @@ export function AgentHomeView({
                       void onRefreshHealth(false, [{ ...selectedAgent, t3Provider: nextProvider, model: '' }]);
                     }}
                   >
-                    <option value="">T3 默认实例</option>
+                    <option value="">T3 默认</option>
                     {(selectedHealth?.detectedProviders || []).map((p) => (
                       <option
                         key={p.value}
@@ -343,8 +343,8 @@ export function AgentHomeView({
                 )}
 
                 <select
-                  className="select select-sm"
-                  style={{ width: 150 }}
+                  className="select select-sm composer-select"
+                  style={{ width: 146 }}
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
                 >
@@ -360,8 +360,8 @@ export function AgentHomeView({
                 </select>
 
                 <select
-                  className="select select-sm"
-                  style={{ width: 88 }}
+                  className="select select-sm composer-select"
+                  style={{ width: 78 }}
                   value={effort || ''}
                   onChange={(e) => setEffort(e.target.value as AgentConfig['reasoningEffort'])}
                 >
@@ -373,8 +373,8 @@ export function AgentHomeView({
                 </select>
 
                 <select
-                  className="select select-sm"
-                  style={{ width: 146 }}
+                  className="select select-sm composer-select"
+                  style={{ width: 122 }}
                   value={selectedServiceId}
                   onChange={(e) => {
                     setSelectedServiceId(e.target.value);
@@ -386,8 +386,8 @@ export function AgentHomeView({
                     {customRepoPath
                       ? `目录: ${customRepoPath.split(/[\\/]/).filter(Boolean).pop()}`
                       : config.services.length > 0
-                        ? '自动选择工作区'
-                        : '默认工作目录'}
+                        ? '自动工作区'
+                        : '默认目录'}
                   </option>
                   {config.services.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -399,7 +399,7 @@ export function AgentHomeView({
                 <button
                   type="button"
                   className="btn btn-sm btn-ghost"
-                  style={{ padding: '0 7px' }}
+                  style={{ padding: '0 6px', height: 28 }}
                   title="临时指定本次对话的本地代码目录"
                   onClick={async () => {
                     const dir = await window.agenti.selectFolder();
@@ -413,27 +413,29 @@ export function AgentHomeView({
                 </button>
 
                 <select
-                  className="select select-sm"
-                  style={{ width: 112 }}
+                  className="select select-sm composer-select"
+                  style={{ width: 98 }}
                   value={mode}
                   onChange={(e) => setMode(e.target.value as DispatchMode)}
                 >
-                  <option value="worktree-fix">Worktree 隔离</option>
+                  <option value="worktree-fix">Worktree</option>
                   <option value="current-branch-fix">当前分支</option>
                   <option value="analyze-only">仅分析</option>
                 </select>
               </div>
 
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                style={{ height: 31, padding: '0 14px', flexShrink: 0 }}
-                disabled={sending || !prompt.trim()}
-                onClick={() => void handleSend()}
-              >
-                <Send size={13} />
-                {sending ? '启动中...' : '发送'}
-              </button>
+              <div className="composer-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ height: 30, padding: '0 14px' }}
+                  disabled={sending || !prompt.trim()}
+                  onClick={() => void handleSend()}
+                >
+                  <Send size={13} />
+                  {sending ? '启动中...' : '发送'}
+                </button>
+              </div>
             </div>
           </div>
 
