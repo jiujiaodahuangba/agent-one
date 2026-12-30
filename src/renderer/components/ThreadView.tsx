@@ -284,7 +284,7 @@ export function ThreadView({
         <div className="view-header-title">
           <span className={`thread-dot ${task.status}`} style={{ marginTop: 0 }} />
           <h1 title={task.issueTitle}>
-            #{task.externalId} {task.issueTitle}
+            {task.issueKey.startsWith('chat:') ? task.issueTitle : `#${task.externalId} ${task.issueTitle}`}
           </h1>
           <StatusPill
             tone={

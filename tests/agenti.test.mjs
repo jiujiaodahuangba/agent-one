@@ -20,6 +20,8 @@ const migratorMod = await import('../dist-electron/main/legacyMigrator.js');
 const gateMod = await import('../dist-electron/main/mcp/policyGate.js');
 const mcpMod = await import('../dist-electron/main/mcp/mcpServer.js');
 const promptMod = await import('../dist-electron/shared/promptDefaults.js');
+const runtimePromptMod = await import('../dist-electron/main/agent-runtime/prompt.js');
+const scannerMod = await import('../dist-electron/main/workspaceScanner.js');
 
 const {
   DEFAULT_SAFETY_GATES,
@@ -35,6 +37,8 @@ const { PolicyGateRuntime } = gateMod.default || gateMod;
 const { AgentiMcpServer, AGENTI_MCP_TOOLS } = mcpMod.default || mcpMod;
 const { createDefaultPromptTemplates, DEFAULT_PROMPT_TEMPLATE_ID, FULL_AUTO_MCP_TEMPLATE } =
   promptMod.default || promptMod;
+const { buildFreeformAgentPrompt } = runtimePromptMod.default || runtimePromptMod;
+const { discoverWorkspaceServices, candidateToServiceAsset } = scannerMod.default || scannerMod;
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `agenti-test-${prefix}-`));
@@ -1403,5 +1407,88 @@ test('Review regressions: shared-library token kind match, decision resume, work
     }
   } finally {
     fs.rmSync(wtRoot, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 8. Conversational Agent Auto-Discovery & Freeform Prompt Memory Injection
+// ============================================================================
+test('discoverWorkspaceServices auto-detects Maven modules, Frontend, and Node apps and buildFreeformAgentPrompt injects memory', () => {
+  const ws = makeTempDir('scanner');
+  try {
+    // 1. Multi-module Maven repo (1 library + 1 server)
+    const mavenDir = path.join(ws, 'order-platform');
+    fs.mkdirSync(path.join(mavenDir, 'order-api'), { recursive: true });
+    fs.mkdirSync(path.join(mavenDir, 'order-server'), { recursive: true });
+    fs.writeFileSync(
+      path.join(mavenDir, 'pom.xml'),
+      `<project><artifactId>order-parent</artifactId><packaging>pom</packaging><modules><module>order-api</module><module>order-server</module></modules></project>`,
+    );
+    fs.writeFileSync(
+      path.join(mavenDir, 'order-api', 'pom.xml'),
+      `<project><parent><artifactId>order-parent</artifactId></parent><artifactId>order-api</artifactId></project>`,
+    );
+    fs.writeFileSync(
+      path.join(mavenDir, 'order-server', 'pom.xml'),
+      `<project><parent><artifactId>order-parent</artifactId></parent><artifactId>order-server</artifactId><build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>`,
+    );
+
+    // 2. Vue + Vite Frontend repo with pnpm-lock.yaml
+    const webDir = path.join(ws, 'admin-console');
+    fs.mkdirSync(webDir, { recursive: true });
+    fs.writeFileSync(path.join(webDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    fs.writeFileSync(
+      path.join(webDir, 'package.json'),
+      JSON.stringify({
+        name: '@demo/admin-console',
+        scripts: { build: 'vite build' },
+        dependencies: { vue: '^3.4.0' },
+        devDependencies: { vite: '^5.0.0' },
+      }),
+    );
+
+    // 3. Node.js API service
+    const nodeDir = path.join(ws, 'webhook-gateway');
+    fs.mkdirSync(nodeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(nodeDir, 'package.json'),
+      JSON.stringify({
+        name: 'webhook-gateway',
+        scripts: { start: 'node index.js', build: 'tsc' },
+        dependencies: { express: '^4.19.0' },
+      }),
+    );
+
+    const discovered = discoverWorkspaceServices(ws);
+    assert.equal(discovered.length, 4);
+
+    const apiMod = discovered.find((d) => d.name === 'order-api');
+    const srvMod = discovered.find((d) => d.name === 'order-server');
+    const feMod = discovered.find((d) => d.name === 'admin-console');
+    const nodeMod = discovered.find((d) => d.name === 'webhook-gateway');
+
+    assert.ok(apiMod && apiMod.stack === 'maven' && apiMod.libraryOnly === true);
+    assert.ok(srvMod && srvMod.stack === 'maven' && srvMod.libraryOnly === false);
+    assert.ok(feMod && feMod.stack === 'frontend' && feMod.packageManager === 'pnpm' && feMod.outputDir === 'dist');
+    assert.ok(nodeMod && nodeMod.stack === 'node' && nodeMod.libraryOnly === false);
+
+    const assets = discovered.map(candidateToServiceAsset);
+    const promptText = buildFreeformAgentPrompt({
+      taskId: 'task-chat-1',
+      userPrompt: '排查登录超时问题并给出修复方案',
+      mode: 'worktree-fix',
+      autonomyLevel: 'approve-before-release',
+      gates: DEFAULT_SAFETY_GATES,
+      services: assets,
+      agentMemory: '前端问题默认转给前端负责人，涉及 SQL 变更必须先停下来问我。',
+    });
+
+    assert.match(promptText, /task-chat-1/);
+    assert.match(promptText, /order-server/);
+    assert.match(promptText, /admin-console/);
+    assert.match(promptText, /Agent 记忆与团队习惯/);
+    assert.match(promptText, /前端问题默认转给前端负责人/);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
   }
 });

@@ -121,6 +121,7 @@ export interface BuildDeliveryPromptParams {
     assign?: IssueUserOption;
     roleAssignees?: RoleAssigneeEntry[];
   };
+  agentMemory?: string;
   extraPrompt?: string;
 }
 
@@ -140,6 +141,7 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
     extraDirs = [],
     envProfiles = [],
     handoffDefaults,
+    agentMemory,
     extraPrompt,
   } = params;
 
@@ -219,6 +221,10 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
     }
   }
 
+  if (agentMemory?.trim()) {
+    lines.push('', '## Agent 记忆与团队习惯（用户自然语言偏好）', agentMemory.trim());
+  }
+
   lines.push('', '## 执行规范', templateContent.trim());
 
   if (envProfiles.length > 0) {
@@ -227,6 +233,85 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
 
   if (extraPrompt?.trim()) {
     lines.push('', '## 补充说明', extraPrompt.trim());
+  }
+
+  return lines.join('\n');
+}
+
+export interface BuildFreeformPromptParams {
+  taskId: string;
+  userPrompt: string;
+  mode: DispatchMode;
+  autonomyLevel: AutonomyLevel;
+  gates: SafetyGates;
+  services?: ServiceAsset[];
+  openIssues?: IssueItem[];
+  extraDirs?: string[];
+  envProfiles?: ProjectEnvProfile[];
+  agentMemory?: string;
+}
+
+/**
+ * Build a concise, MCP-first system+user prompt for direct conversational Agent tasks
+ * that are not tied to a single pre-selected issue.
+ */
+export function buildFreeformAgentPrompt(params: BuildFreeformPromptParams): string {
+  const {
+    taskId,
+    userPrompt,
+    mode,
+    autonomyLevel,
+    gates,
+    services = [],
+    openIssues = [],
+    extraDirs = [],
+    envProfiles = [],
+    agentMemory,
+  } = params;
+
+  const headline = userPrompt.trim().split(/\r?\n/)[0].slice(0, 88) || 'Agenti 对话任务';
+  const lines: string[] = [
+    headline,
+    '',
+    '## 用户指令',
+    userPrompt.trim(),
+    '',
+    '## Agenti 交付上下文与内置 MCP 工具',
+    `- Task ID: \`${taskId}\``,
+    `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`) | 放权级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
+    `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'}`,
+    `- 你可以直接调用内置 Agenti MCP 工具完成全链路操作：\`issue_list\` / \`issue_get_detail\` / \`issue_resolve\` / \`issue_assign\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_inspect\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_status\` / \`deploy_logs\` / \`deploy_rollback\` / \`agent_request_approval\`。调用时请传入 \`taskId: "${taskId}"\`。若工具返回 \`waiting_approval\`，请汇总当前方案并结束本轮等待用户审批恢复。`,
+  ];
+
+  if (services.length > 0) {
+    lines.push('', '## 已认知的项目与服务清单');
+    for (const svc of services.slice(0, 24)) {
+      const role = svc.libraryOnly ? '公共库 (local-install)' : svc.deploy ? `可发布 (${svc.deploy.kind})` : '仅本地构建';
+      lines.push(
+        `- **${svc.name}** (${formatStackLabel(svc.stack)} · ${role}) — 仓库: \`${svc.build.repoPath}\`${svc.build.subModule ? ` / 模块: \`${svc.build.subModule}\`` : ''}`,
+      );
+    }
+  }
+
+  if (openIssues.length > 0) {
+    lines.push('', `## 当前活跃待办缺陷摘要（共 ${openIssues.length} 条，展示前 ${Math.min(12, openIssues.length)} 条；可用 issue_list / issue_get_detail 查全量）`);
+    for (const item of openIssues.slice(0, 12)) {
+      lines.push(`- \`${item.key}\` (#${item.externalId}) [${item.sourceName}] ${item.title} (${item.status} · ${item.assignee || '-'})`);
+    }
+  }
+
+  const cleanExtraDirs = extraDirs.map((d) => d.trim()).filter(Boolean);
+  if (cleanExtraDirs.length > 0) {
+    lines.push('', '## 其他本地参考仓库目录');
+    for (const dir of cleanExtraDirs.slice(0, 12)) lines.push(`- \`${dir}\``);
+  }
+
+  if (agentMemory?.trim()) {
+    lines.push('', '## Agent 记忆与团队习惯（务必遵守）', agentMemory.trim());
+  }
+
+  if (envProfiles.length > 0) {
+    lines.push(...formatEnvironmentProfiles(envProfiles));
   }
 
   return lines.join('\n');

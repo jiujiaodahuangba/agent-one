@@ -425,6 +425,8 @@ function registerIpcHandlers(): void {
 
   // Delivery Tasks & Approvals
   ipcMain.handle('agenti:dispatchIssue', (_e, params) => orchestrator!.dispatchIssue(params));
+  ipcMain.handle('agenti:startChatTask', (_e, params) => orchestrator!.startChatTask(params));
+  ipcMain.handle('agenti:scanWorkspace', (_e, rootDir: string) => orchestrator!.scanWorkspace(rootDir));
   ipcMain.handle('agenti:refreshTask', (_e, taskId: string) => orchestrator!.refreshTask(taskId));
   ipcMain.handle('agenti:sendTaskMessage', (_e, taskId: string, message: string) =>
     orchestrator!.sendTaskMessage(taskId, message),

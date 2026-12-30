@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { isIssueOpen } from '../shared/issueFilters';
 import { resolveEffectiveGates, shouldAutoTriggerRule } from '../shared/policy';
@@ -32,6 +34,7 @@ import type {
   ServiceRuntimeStatus,
   StartShServiceItem,
   TaskDeploymentRecord,
+  WorkspaceScanSummary,
 } from '../shared/types';
 import {
   getInstalledBridgeScriptPath,
@@ -40,9 +43,11 @@ import {
 import {
   buildApprovalResumeMessage,
   buildDeliveryPrompt,
+  buildFreeformAgentPrompt,
   buildHandoffViaAgentPrompt,
   matchProjectEnvironments,
 } from './agent-runtime/prompt';
+import { candidateToServiceAsset, discoverWorkspaceServices } from './workspaceScanner';
 import {
   checkRepoGitPreflight,
   isAbortError,
@@ -615,6 +620,226 @@ export class AgentiOrchestrator {
     return { ok: true, task };
   }
 
+  /**
+   * Start a direct, freeform conversational Agent task (no pre-selected issue required).
+   */
+  async startChatTask(params: {
+    prompt: string;
+    agentId?: string;
+    model?: string;
+    reasoningEffort?: AgentConfig['reasoningEffort'];
+    mode?: DispatchMode;
+    autonomyLevel?: AutonomyLevel;
+    repoPath?: string;
+    serviceId?: string;
+    baseBranch?: string;
+  }): Promise<{ ok: boolean; task?: DeliveryTask; error?: string }> {
+    const cleanPrompt = (params.prompt || '').trim();
+    if (!cleanPrompt) return { ok: false, error: '请输入要交给 Agent 的指令' };
+
+    const cfg = this.store.getConfig();
+    const baseAgent =
+      cfg.agents.find((a) => a.id === params.agentId) ||
+      cfg.agents.find((a) => a.id === cfg.defaultAgentId) ||
+      cfg.agents[0];
+    if (!baseAgent) return { ok: false, error: '未配置可用的 AI 执行器' };
+
+    const effectiveAgent: AgentConfig = {
+      ...baseAgent,
+      ...(params.model?.trim() ? { model: params.model.trim() } : {}),
+      ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
+    };
+
+    const primaryService = params.serviceId
+      ? cfg.services.find((s) => s.id === params.serviceId)
+      : undefined;
+    const rawRepoPath =
+      params.repoPath?.trim() ||
+      primaryService?.build.repoPath?.trim() ||
+      cfg.dispatch.defaultRepoPath?.trim() ||
+      cfg.services.find((s) => s.enabled !== false && s.build.repoPath?.trim())?.build.repoPath?.trim() ||
+      os.homedir();
+    const repoPath = path.resolve(rawRepoPath);
+
+    const extraRepoPaths = Array.from(
+      new Set(
+        [
+          ...(cfg.dispatch.extraRepoPaths || []),
+          ...cfg.services.map((s) => s.build.repoPath || ''),
+        ]
+          .map((p) => p.trim())
+          .filter((p) => p && path.resolve(p).toLowerCase() !== repoPath.toLowerCase()),
+      ),
+    );
+
+    const isGitDir = fs.existsSync(path.join(repoPath, '.git'));
+    let mode: DispatchMode = params.mode || cfg.dispatch.defaultMode || 'worktree-fix';
+    if (!isGitDir && mode === 'worktree-fix') {
+      mode = 'current-branch-fix';
+    }
+
+    const autonomyLevel: AutonomyLevel =
+      params.autonomyLevel ||
+      (mode === 'analyze-only' ? 'analyze-only' : cfg.policy.defaultAutonomyLevel);
+    const baseBranch = params.baseBranch?.trim() || cfg.dispatch.defaultWorktreeBase || 'HEAD';
+    const shortId = crypto.randomBytes(2).toString('hex');
+    const branchName = mode === 'worktree-fix' ? `agenti/chat-${shortId}` : undefined;
+    const headline = cleanPrompt.split(/\r?\n/)[0].trim().slice(0, 72) || 'Agent 对话';
+    const nowIso = new Date().toISOString();
+
+    const task: DeliveryTask = {
+      id: `task-${Date.now().toString(36)}-${shortId}`,
+      issueKey: `chat:${shortId}`,
+      externalId: '对话',
+      sourceId: 'agent-chat',
+      sourceName: 'Agent 对话',
+      sourceKind: 'custom-rest',
+      issueTitle: headline,
+      issueUrl: '',
+      agentId: effectiveAgent.id,
+      agentName: effectiveAgent.name,
+      agentKind: effectiveAgent.kind,
+      model: resolveEffectiveAgentModel(effectiveAgent) || undefined,
+      reasoningEffort: effectiveAgent.reasoningEffort,
+      primaryServiceId: primaryService?.id,
+      repoPath,
+      extraRepoPaths,
+      mode,
+      autonomyLevel,
+      baseBranch,
+      branchName,
+      status: 'queued',
+      phase: 'queued',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      messages: [],
+      deployments: [],
+      deployRetries: 0,
+    };
+
+    this.store.upsertTask(task);
+    this.emitState();
+
+    this.enqueueTask(task.id, async () => {
+      await this.runChatTaskInitial(task, effectiveAgent, cleanPrompt);
+    });
+
+    return { ok: true, task };
+  }
+
+  /**
+   * Auto-discover Maven / Frontend / Node services inside a local folder and register them.
+   */
+  scanWorkspace(rootDir: string): WorkspaceScanSummary {
+    const cleanRoot = (rootDir || '').trim();
+    if (!cleanRoot) {
+      return {
+        ok: false,
+        rootDir: '',
+        discoveredCount: 0,
+        addedCount: 0,
+        skippedCount: 0,
+        serviceNames: [],
+        warnings: [],
+        error: '请选择本地项目目录',
+      };
+    }
+
+    try {
+      const candidates = discoverWorkspaceServices(cleanRoot);
+      const cfg = this.store.getConfig();
+      const existing = [...cfg.services];
+      const existingKeys = new Set(
+        existing.map(
+          (s) =>
+            `${path.resolve(s.build.repoPath || '').toLowerCase()}::${(s.build.subModule || '').toLowerCase()}::${s.stack}`,
+        ),
+      );
+      const usedIds = new Set(existing.map((s) => s.id));
+
+      let addedCount = 0;
+      let skippedCount = 0;
+      const serviceNames: string[] = [];
+      const discoveredRepos = new Set<string>();
+
+      for (const cand of candidates) {
+        serviceNames.push(cand.name);
+        discoveredRepos.add(cand.repoPath);
+        const key = `${path.resolve(cand.repoPath).toLowerCase()}::${(cand.subModule || '').toLowerCase()}::${cand.stack}`;
+        if (existingKeys.has(key)) {
+          skippedCount += 1;
+          continue;
+        }
+        const asset = candidateToServiceAsset(cand);
+        let uniqueId = asset.id;
+        let suffix = 2;
+        while (usedIds.has(uniqueId)) {
+          uniqueId = `${asset.id}-${suffix++}`;
+        }
+        asset.id = uniqueId;
+        usedIds.add(uniqueId);
+        existingKeys.add(key);
+        existing.push(asset);
+        addedCount += 1;
+      }
+
+      const nextDefaultRepo = cfg.dispatch.defaultRepoPath?.trim()
+        ? cfg.dispatch.defaultRepoPath
+        : Array.from(discoveredRepos)[0] || path.resolve(cleanRoot);
+      const nextExtraRepos = Array.from(
+        new Set(
+          [...(cfg.dispatch.extraRepoPaths || []), ...Array.from(discoveredRepos)]
+            .map((p) => p.trim())
+            .filter(
+              (p) =>
+                p &&
+                path.resolve(p).toLowerCase() !== path.resolve(nextDefaultRepo).toLowerCase(),
+            ),
+        ),
+      );
+
+      this.store.saveConfig({
+        ...cfg,
+        services: existing,
+        dispatch: {
+          ...cfg.dispatch,
+          defaultRepoPath: nextDefaultRepo,
+          extraRepoPaths: nextExtraRepos,
+        },
+      });
+      this.store.addLog(
+        'success',
+        'system',
+        `自动扫描目录 ${cleanRoot}：发现 ${candidates.length} 个项目服务（新增 ${addedCount}，已存在 ${skippedCount}）`,
+      );
+      this.emitState();
+
+      return {
+        ok: true,
+        rootDir: path.resolve(cleanRoot),
+        discoveredCount: candidates.length,
+        addedCount,
+        skippedCount,
+        serviceNames,
+        warnings:
+          candidates.length === 0
+            ? ['该目录（深度 2 层内）未检测到 pom.xml 或 package.json，已将其记为默认工作目录。']
+            : [],
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        rootDir: cleanRoot,
+        discoveredCount: 0,
+        addedCount: 0,
+        skippedCount: 0,
+        serviceNames: [],
+        warnings: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   private enqueueTask(taskId: string, job: () => Promise<void>): void {
     const maxConcurrent = Math.max(1, Number(this.store.getConfig().dispatch.maxConcurrent) || 2);
     if (this.activeCount < maxConcurrent) {
@@ -690,6 +915,7 @@ export class AgentiOrchestrator {
           assign: prefs.defaultAssignAssigneeBySource?.[task.sourceId],
           roleAssignees: prefs.roleAssigneesBySource?.[task.sourceId] || [],
         },
+        agentMemory: cfg.agentMemory,
         extraPrompt,
       });
 
@@ -749,6 +975,158 @@ export class AgentiOrchestrator {
       }
 
       // Preserve waiting_approval phase if MCP PolicyGate parked this task during the turn
+      const hasPendingApproval = this.policyGate
+        .listApprovals()
+        .some((a) => a.taskId === task.id && a.status === 'pending');
+
+      if (hasPendingApproval) {
+        task.status = 'waiting_approval';
+        task.phase = 'waiting_approval';
+      } else {
+        task.status = res.status;
+        task.phase = res.status === 'completed' ? 'completed' : 'investigating';
+      }
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+      if (agent.kind === 't3' && task.status === 'running' && task.sessionId) {
+        this.startT3Watcher(task.id);
+      }
+      if (task.status === 'completed') {
+        this.cb.onTaskFinished?.(task);
+      }
+    } catch (err) {
+      if (isAbortError(err)) {
+        task.status = 'stopped';
+        task.phase = 'stopped';
+      } else {
+        task.status = 'failed';
+        task.phase = 'failed';
+        task.error = err instanceof Error ? err.message : String(err);
+      }
+      task.streamingText = undefined;
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+      if (task.status === 'failed') {
+        this.cb.onTaskFinished?.(task);
+      }
+    } finally {
+      this.abortControllers.delete(task.id);
+      this.emitState();
+    }
+  }
+
+  private async runChatTaskInitial(
+    task: DeliveryTask,
+    agent: AgentConfig,
+    userPrompt: string,
+  ): Promise<void> {
+    const ctrl = new AbortController();
+    this.abortControllers.set(task.id, ctrl);
+    const startMs = Date.now();
+    task.status = 'running';
+    task.phase = 'investigating';
+    task.runStartedAt = new Date(startMs).toISOString();
+    task.updatedAt = task.runStartedAt;
+    task.messages.push({
+      role: 'user',
+      text: userPrompt,
+      createdAt: task.runStartedAt,
+    });
+    this.store.upsertTask(task);
+    this.emitState();
+
+    try {
+      const cfg = this.store.getConfig();
+      const gates = resolveEffectiveGates(cfg.policy.gates, task.gatesOverride);
+      const services = cfg.services.filter((s) => s.enabled !== false);
+      const openIssues = this.store
+        .getIssuesList()
+        .filter((i) => isIssueOpen(i) && !this.store.isIssueParked(i.key));
+      const explicitEnvIds = services.flatMap((s) => s.envProfileIds || []);
+      const envProfiles = matchProjectEnvironments(
+        cfg.environments,
+        task.repoPath,
+        task.extraRepoPaths,
+        explicitEnvIds,
+      );
+
+      const fullPrompt = buildFreeformAgentPrompt({
+        taskId: task.id,
+        userPrompt,
+        mode: task.mode,
+        autonomyLevel: task.autonomyLevel,
+        gates,
+        services,
+        openIssues,
+        extraDirs: task.extraRepoPaths,
+        envProfiles,
+        agentMemory: cfg.agentMemory,
+      });
+
+      const syntheticIssue: IssueDetail = {
+        key: task.issueKey,
+        externalId: task.externalId,
+        sourceId: task.sourceId,
+        sourceName: task.sourceName,
+        sourceKind: task.sourceKind,
+        projectName: path.basename(task.repoPath) || 'Workspace',
+        title: task.issueTitle,
+        status: 'active',
+        priority: 'normal',
+        assignee: '',
+        openedDate: task.createdAt,
+        webUrl: '',
+        descriptionText: userPrompt,
+        attachments: [],
+      };
+
+      const res = await runAgentStart({
+        agent,
+        repoPath: task.repoPath,
+        extraDirs: task.extraRepoPaths,
+        mode: task.mode,
+        baseBranch: task.baseBranch,
+        branchName: task.branchName,
+        issue: syntheticIssue,
+        prompt: fullPrompt,
+        extraEnv: this.buildAgentMcpEnv(task),
+        mcpBridgeScriptPath: this.bridgeScriptPath,
+        signal: ctrl.signal,
+        onProgress: (rawSnippet, streamingText, streamingSteps) => {
+          task.rawLog = rawSnippet;
+          if (streamingText !== undefined) task.streamingText = streamingText;
+          if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
+          task.updatedAt = new Date().toISOString();
+          this.emitState();
+        },
+      });
+
+      const durationMs = Date.now() - startMs;
+      task.sessionId = res.sessionId || task.sessionId;
+      task.workDir = res.workDir;
+      task.lastDurationMs = durationMs;
+      task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+      task.streamingText = undefined;
+      task.streamingSteps = undefined;
+      task.rawLog = res.rawLog;
+      task.summary = res.summary;
+      if (res.assistantText) {
+        task.messages.push({
+          role: 'assistant',
+          text: res.assistantText,
+          createdAt: new Date().toISOString(),
+          steps: res.steps,
+          meta: {
+            agentName: agent.name,
+            agentKind: agent.kind,
+            model: task.model,
+            reasoningEffort: task.reasoningEffort,
+            mode: task.mode,
+            durationMs,
+          },
+        });
+      }
+
       const hasPendingApproval = this.policyGate
         .listApprovals()
         .some((a) => a.taskId === task.id && a.status === 'pending');
@@ -967,11 +1345,27 @@ export class AgentiOrchestrator {
         };
 
         if (mustStartFresh) {
-          const detail = await this.getIssueDetail(task.issueKey).catch(() => ({
-            ...this.store.getIssue(task.issueKey)!,
+          const fallbackIssue: IssueDetail = {
+            ...(this.store.getIssue(task.issueKey) || {
+              key: task.issueKey,
+              externalId: task.externalId,
+              sourceId: task.sourceId,
+              sourceName: task.sourceName,
+              sourceKind: task.sourceKind,
+              projectName: path.basename(task.repoPath) || 'Workspace',
+              title: task.issueTitle,
+              status: 'active',
+              priority: 'normal',
+              assignee: '',
+              openedDate: task.createdAt,
+              webUrl: task.issueUrl || '',
+            }),
             descriptionText: task.issueTitle,
             attachments: [],
-          }));
+          };
+          const detail = task.issueKey.startsWith('chat:')
+            ? fallbackIssue
+            : await this.getIssueDetail(task.issueKey).catch(() => fallbackIssue);
           const historySnippet = task.messages
             .slice(-6, -1)
             .map((m) => `[${m.role}] ${m.text.slice(0, 600)}`)

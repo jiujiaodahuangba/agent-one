@@ -1,20 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookTemplate,
-  Bot,
-  Boxes,
-  Bug,
-  ChevronDown,
-  ChevronRight,
   Inbox,
+  KeyRound,
+  MessageSquarePlus,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
-  Rocket,
   Search,
-  Settings,
-  ShieldCheck,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -26,46 +19,27 @@ import type {
   AppConfig,
   ResolvedTheme,
 } from '../shared/types';
-import { AgentsView } from './components/AgentsView';
-import { AssetsView } from './components/AssetsView';
+import { AgentHomeView } from './components/AgentHomeView';
+import { AgentSetupView } from './components/AgentSetupView';
 import { InboxView } from './components/InboxView';
-import { PolicyMcpView } from './components/PolicyMcpView';
-import { ReleaseConsoleView } from './components/ReleaseConsoleView';
-import { SettingsView } from './components/SettingsView';
-import { SourcesView } from './components/SourcesView';
-import { TemplatesTeamView } from './components/TemplatesTeamView';
 import { ThreadView } from './components/ThreadView';
 import { ConfirmDialog } from './components/UiPrimitives';
 
-type NavTab =
-  | 'inbox'
-  | 'release'
-  | 'sources'
-  | 'assets'
-  | 'agents'
-  | 'templates'
-  | 'policy'
-  | 'settings'
-  | 'thread';
-
-const CONFIG_TABS: NavTab[] = ['sources', 'assets', 'agents', 'templates', 'policy'];
+type NavTab = 'home' | 'inbox' | 'setup' | 'thread';
 
 export function App() {
   const [snapshot, setSnapshot] = useState<AgentiSnapshot | null>(null);
   const [theme, setTheme] = useState<ResolvedTheme>('light');
-  const [activeTab, setActiveTab] = useState<NavTab>('inbox');
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [selectedIssueKey, setSelectedIssueKey] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [threadSearch, setThreadSearch] = useState('');
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem('agenti-sidebar-w') || 264);
-    return Number.isFinite(saved) && saved >= 216 && saved <= 440 ? saved : 264;
+    const saved = Number(localStorage.getItem('agenti-sidebar-w') || 262);
+    return Number.isFinite(saved) && saved >= 216 && saved <= 440 ? saved : 262;
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem('agenti-sidebar-collapsed') === '1',
-  );
-  const [configGroupOpen, setConfigGroupOpen] = useState<boolean>(
-    () => localStorage.getItem('agenti-config-open') !== '0',
   );
   const [dragging, setDragging] = useState(false);
   const [confirmClearTasks, setConfirmClearTasks] = useState(false);
@@ -78,24 +52,10 @@ export function App() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  useEffect(() => {
-    if (CONFIG_TABS.includes(activeTab) && !configGroupOpen) {
-      setConfigGroupOpen(true);
-    }
-  }, [activeTab]);
-
   const toggleSidebarCollapsed = () => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
       localStorage.setItem('agenti-sidebar-collapsed', next ? '1' : '0');
-      return next;
-    });
-  };
-
-  const toggleConfigGroup = () => {
-    setConfigGroupOpen((prev) => {
-      const next = !prev;
-      localStorage.setItem('agenti-config-open', next ? '1' : '0');
       return next;
     });
   };
@@ -208,17 +168,16 @@ export function App() {
         className="app-shell"
         style={{ alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}
       >
-        正在加载 Agenti 软玻璃工作台...
+        正在唤醒 Agenti...
       </div>
     );
   }
 
   const pendingApprovalsCount = snapshot.status.pendingApprovalCount;
-  const enabledAgentsCount = snapshot.config.agents.filter((a) => a.enabled).length;
 
   return (
     <div className="app-shell">
-      {/* Floating Soft Glass Sidebar */}
+      {/* Minimalist Conversational Soft Glass Sidebar */}
       <aside
         className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${dragging ? 'dragging-now' : ''}`}
         style={{ width: sidebarCollapsed ? 66 : sidebarWidth }}
@@ -236,7 +195,11 @@ export function App() {
             </button>
           ) : (
             <>
-              <div className="brand-title">
+              <div
+                className="brand-title"
+                style={{ cursor: 'pointer' }}
+                onClick={() => setActiveTab('home')}
+              >
                 <span className="brand-logo" aria-hidden="true">
                   <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                     <path
@@ -246,13 +209,13 @@ export function App() {
                   </svg>
                 </span>
                 <span>Agenti</span>
-                <span className="brand-version">v0.1</span>
+                <span className="brand-version">Agent</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                 <button
                   type="button"
                   className="btn btn-ghost btn-icon"
-                  title="立即同步全部缺陷来源"
+                  title="立即同步缺陷"
                   onClick={() => void window.agenti.checkNow()}
                 >
                   <RefreshCw size={14} />
@@ -270,151 +233,85 @@ export function App() {
           )}
         </div>
 
-        {/* Workspace Navigation */}
-        <div className="nav-section">
-          {!sidebarCollapsed && <div className="nav-section-label">工作区</div>}
+        {/* Primary Action: New Agent Conversation */}
+        <div className="nav-section" style={{ paddingBottom: 6 }}>
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-icon"
+              style={{ width: 42, height: 38, borderRadius: 'var(--radius-sm)' }}
+              title="新建对话"
+              onClick={() => setActiveTab('home')}
+            >
+              <MessageSquarePlus size={16} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ width: '100%', height: 36, borderRadius: 'var(--radius-md)' }}
+              onClick={() => setActiveTab('home')}
+            >
+              <MessageSquarePlus size={15} />
+              <span>新建 Agent 对话</span>
+            </button>
+          )}
+        </div>
+
+        {/* Only 2 Lightweight Awareness Entries (No Config Wall!) */}
+        <div className="nav-section" style={{ paddingTop: 2 }}>
           <button
             type="button"
             className={`nav-item ${activeTab === 'inbox' ? 'active' : ''}`}
-            title={sidebarCollapsed ? `缺陷收件箱 (${openIssuesCount})` : undefined}
+            title={sidebarCollapsed ? `待办缺陷 (${openIssuesCount})` : undefined}
             onClick={() => setActiveTab('inbox')}
           >
             <Inbox size={16} />
             {!sidebarCollapsed && (
               <>
-                <span>缺陷收件箱</span>
-                <span className="nav-badge accent">{openIssuesCount}</span>
+                <span>待办缺陷</span>
+                <span className={`nav-badge ${openIssuesCount > 0 ? 'accent' : ''}`}>
+                  {openIssuesCount}
+                </span>
               </>
             )}
             {sidebarCollapsed && openIssuesCount > 0 && <span className="rail-dot" />}
           </button>
+
           <button
             type="button"
-            className={`nav-item ${activeTab === 'release' ? 'active' : ''}`}
-            title={sidebarCollapsed ? `发布控制台 (${snapshot.config.services.length})` : undefined}
-            onClick={() => setActiveTab('release')}
+            className={`nav-item ${activeTab === 'setup' ? 'active' : ''}`}
+            title={sidebarCollapsed ? '连接与记忆' : undefined}
+            onClick={() => setActiveTab('setup')}
           >
-            <Rocket size={16} />
+            <KeyRound size={16} />
             {!sidebarCollapsed && (
               <>
-                <span>发布控制台</span>
-                <span className="nav-badge">{snapshot.config.services.length}</span>
+                <span>连接与记忆</span>
+                {pendingApprovalsCount > 0 ? (
+                  <span className="nav-badge warn">{pendingApprovalsCount} 待审</span>
+                ) : (
+                  <span className="nav-badge">
+                    {snapshot.config.services.length > 0 ? `${snapshot.config.services.length} 服务` : '引导'}
+                  </span>
+                )}
               </>
             )}
+            {sidebarCollapsed && pendingApprovalsCount > 0 && <span className="rail-dot warn" />}
           </button>
         </div>
 
-        {/* Collapsible Configuration Hub */}
-        <div className="nav-section">
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              className="nav-section-toggle"
-              onClick={toggleConfigGroup}
-              title={configGroupOpen ? '收起配置中心，为交付线程留出更多空间' : '展开配置中心'}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                {configGroupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                配置中心
-              </span>
-              {!configGroupOpen && pendingApprovalsCount > 0 && (
-                <span className="nav-badge warn">{pendingApprovalsCount} 待审</span>
-              )}
-            </button>
-          )}
-          {(sidebarCollapsed || configGroupOpen) && (
-            <>
-              <button
-                type="button"
-                className={`nav-item ${activeTab === 'sources' ? 'active' : ''}`}
-                title={sidebarCollapsed ? '缺陷来源' : undefined}
-                onClick={() => setActiveTab('sources')}
-              >
-                <Bug size={16} />
-                {!sidebarCollapsed && (
-                  <>
-                    <span>缺陷来源</span>
-                    <span className="nav-badge">{snapshot.config.sources.length}</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                className={`nav-item ${activeTab === 'assets' ? 'active' : ''}`}
-                title={sidebarCollapsed ? '项目与服务' : undefined}
-                onClick={() => setActiveTab('assets')}
-              >
-                <Boxes size={16} />
-                {!sidebarCollapsed && (
-                  <>
-                    <span>项目与服务</span>
-                    <span className="nav-badge">{snapshot.config.services.length}</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                className={`nav-item ${activeTab === 'agents' ? 'active' : ''}`}
-                title={sidebarCollapsed ? 'AI 执行器' : undefined}
-                onClick={() => setActiveTab('agents')}
-              >
-                <Bot size={16} />
-                {!sidebarCollapsed && (
-                  <>
-                    <span>AI 执行器</span>
-                    <span className="nav-badge">
-                      {enabledAgentsCount}/{snapshot.config.agents.length}
-                    </span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                className={`nav-item ${activeTab === 'templates' ? 'active' : ''}`}
-                title={sidebarCollapsed ? '模板与人员' : undefined}
-                onClick={() => setActiveTab('templates')}
-              >
-                <BookTemplate size={16} />
-                {!sidebarCollapsed && <span>模板与人员</span>}
-              </button>
-              <button
-                type="button"
-                className={`nav-item ${activeTab === 'policy' ? 'active' : ''}`}
-                title={
-                  sidebarCollapsed
-                    ? `策略与 MCP${pendingApprovalsCount > 0 ? ` (${pendingApprovalsCount} 待审)` : ''}`
-                    : undefined
-                }
-                onClick={() => setActiveTab('policy')}
-              >
-                <ShieldCheck size={16} />
-                {!sidebarCollapsed && (
-                  <>
-                    <span>策略与 MCP</span>
-                    {pendingApprovalsCount > 0 ? (
-                      <span className="nav-badge warn">{pendingApprovalsCount} 待审</span>
-                    ) : (
-                      <span className="nav-badge">{snapshot.status.mcpListening ? 'MCP' : 'OFF'}</span>
-                    )}
-                  </>
-                )}
-                {sidebarCollapsed && pendingApprovalsCount > 0 && <span className="rail-dot warn" />}
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* Live Delivery Threads */}
+        {/* Unified Conversations & Delivery Threads (Main Sidebar Space!) */}
         {!sidebarCollapsed ? (
           <div className="threads-section">
             <div className="nav-section-label">
-              <span>交付线程 ({snapshot.tasks.length})</span>
+              <span>对话与任务 ({snapshot.tasks.length})</span>
               {snapshot.tasks.length > 0 && (
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
                   style={{ height: 22, padding: '0 6px', fontSize: 11 }}
-                  title="清空已结束的历史交付线程（保留运行中与待审批线程）"
+                  title="清空已结束的历史会话（保留运行中与待审批）"
                   onClick={() => setConfirmClearTasks(true)}
                 >
                   <Trash2 size={11} /> 清空
@@ -435,46 +332,53 @@ export function App() {
               <input
                 className="input input-sm"
                 style={{ paddingLeft: 27, height: 28, fontSize: 12 }}
-                placeholder="筛选交付线程..."
+                placeholder="搜索历史对话..."
                 value={threadSearch}
                 onChange={(e) => setThreadSearch(e.target.value)}
               />
             </div>
             <div className="thread-list">
-              {filteredTasks.map((t) => {
-                const isSelected = activeTab === 'thread' && selectedTaskId === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className={`thread-row ${isSelected ? 'active' : ''}`}
-                    onClick={() => {
-                      setSelectedTaskId(t.id);
-                      setActiveTab('thread');
-                    }}
-                  >
-                    <span className={`thread-dot ${t.status}`} />
-                    <div className="thread-row-body">
-                      <div className="thread-row-title">
-                        #{t.externalId} {t.issueTitle}
+              {filteredTasks.length === 0 ? (
+                <div style={{ padding: '18px 8px', textAlign: 'center', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  暂无对话记录，点击上方「新建 Agent 对话」开始
+                </div>
+              ) : (
+                filteredTasks.map((t) => {
+                  const isSelected = activeTab === 'thread' && selectedTaskId === t.id;
+                  const isChat = t.issueKey.startsWith('chat:');
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`thread-row ${isSelected ? 'active' : ''}`}
+                      onClick={() => {
+                        setSelectedTaskId(t.id);
+                        setActiveTab('thread');
+                      }}
+                    >
+                      <span className={`thread-dot ${t.status}`} />
+                      <div className="thread-row-body">
+                        <div className="thread-row-title">
+                          {isChat ? t.issueTitle : `#${t.externalId} ${t.issueTitle}`}
+                        </div>
+                        <div className="thread-row-meta">
+                          <span>{t.agentName}</span>
+                          <span>· {formatPhaseLabel(t.phase)}</span>
+                        </div>
                       </div>
-                      <div className="thread-row-meta">
-                        <span>{t.agentName}</span>
-                        <span>· {formatPhaseLabel(t.phase)}</span>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })
+              )}
             </div>
           </div>
         ) : (
           <div style={{ flex: 1 }} />
         )}
 
-        {/* Footer Status & Controls */}
+        {/* Slim Footer */}
         <div className="sidebar-footer">
-          {!sidebarCollapsed && (
+          {!sidebarCollapsed ? (
             <div className="status-mini-row">
               <span
                 style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
@@ -482,13 +386,13 @@ export function App() {
                 title="点击切换后台定时监控"
               >
                 <span className={`status-dot-inline ${snapshot.status.running ? 'ok' : 'off'}`} />
-                {snapshot.status.running ? '监控中' : '已暂停'}
+                {snapshot.status.running ? '监控中' : '监控暂停'}
               </span>
               <span
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 5,
+                  gap: 4,
                   fontWeight: 600,
                   color: snapshot.status.mcpListening ? 'var(--success)' : 'var(--text-muted)',
                 }}
@@ -498,50 +402,27 @@ export function App() {
                   className={`status-dot-inline ${snapshot.status.mcpListening ? 'ok' : 'off'}`}
                   style={{ marginRight: 0 }}
                 />
-                {snapshot.status.mcpListening ? 'MCP 就绪' : 'MCP 离线'}
+                {snapshot.status.mcpListening ? 'MCP' : 'OFF'}
               </span>
-            </div>
-          )}
-
-          {sidebarCollapsed ? (
-            <>
-              <button
-                type="button"
-                className="nav-item"
-                title={theme === 'dark' ? '切换浅色软玻璃' : '切换深色软玻璃'}
-                onClick={() => void handleQuickToggleTheme()}
-              >
-                {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-              </button>
-              <button
-                type="button"
-                className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
-                title="系统设置"
-                onClick={() => setActiveTab('settings')}
-              >
-                <Settings size={16} />
-              </button>
-            </>
-          ) : (
-            <div className="sidebar-footer-actions">
-              <button
-                type="button"
-                className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
-                style={{ flex: 1 }}
-                onClick={() => setActiveTab('settings')}
-              >
-                <Settings size={15} />
-                <span>系统设置</span>
-              </button>
               <button
                 type="button"
                 className="btn btn-ghost btn-icon"
-                title={theme === 'dark' ? '切换浅色软玻璃主题' : '切换深色软玻璃主题'}
+                style={{ width: 24, height: 24 }}
+                title={theme === 'dark' ? '切换浅色软玻璃' : '切换深色软玻璃'}
                 onClick={() => void handleQuickToggleTheme()}
               >
-                {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+                {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
               </button>
             </div>
+          ) : (
+            <button
+              type="button"
+              className="nav-item"
+              title={theme === 'dark' ? '切换浅色软玻璃' : '切换深色软玻璃'}
+              onClick={() => void handleQuickToggleTheme()}
+            >
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
           )}
         </div>
       </aside>
@@ -556,16 +437,32 @@ export function App() {
             setDragging(true);
           }}
           onDoubleClick={() => {
-            setSidebarWidth(264);
-            localStorage.setItem('agenti-sidebar-w', '264');
+            setSidebarWidth(262);
+            localStorage.setItem('agenti-sidebar-w', '262');
           }}
         />
       ) : (
         <div style={{ width: 10, flexShrink: 0 }} />
       )}
 
-      {/* Floating Soft Glass Main Workspace */}
+      {/* Floating Soft Glass Main Canvas */}
       <main className="main-pane">
+        {activeTab === 'home' && (
+          <AgentHomeView
+            snapshot={snapshot}
+            agentHealthMap={agentHealthMap}
+            onSaveConfig={handleSaveConfig}
+            onOpenTask={(tid) => {
+              setSelectedTaskId(tid);
+              setActiveTab('thread');
+            }}
+            onOpenInbox={(issueKey) => {
+              if (issueKey) setSelectedIssueKey(issueKey);
+              setActiveTab('inbox');
+            }}
+            onOpenSetup={() => setActiveTab('setup')}
+          />
+        )}
         {activeTab === 'inbox' && (
           <InboxView
             snapshot={snapshot}
@@ -575,42 +472,21 @@ export function App() {
               setSelectedTaskId(tid);
               setActiveTab('thread');
             }}
-            onNavigate={(tab) => setActiveTab(tab as NavTab)}
+            onNavigate={() => setActiveTab('setup')}
           />
         )}
-        {activeTab === 'release' && (
-          <ReleaseConsoleView snapshot={snapshot} onNavigate={(tab) => setActiveTab(tab as NavTab)} />
-        )}
-        {activeTab === 'sources' && (
-          <SourcesView snapshot={snapshot} onSaveConfig={handleSaveConfig} />
-        )}
-        {activeTab === 'assets' && (
-          <AssetsView snapshot={snapshot} onSaveConfig={handleSaveConfig} />
-        )}
-        {activeTab === 'agents' && (
-          <AgentsView
+        {activeTab === 'setup' && (
+          <AgentSetupView
             snapshot={snapshot}
-            healthMap={agentHealthMap}
+            agentHealthMap={agentHealthMap}
             checkingHealth={checkingHealth}
             onRefreshHealth={refreshAgentsHealth}
-            onSaveConfig={handleSaveConfig}
-          />
-        )}
-        {activeTab === 'templates' && (
-          <TemplatesTeamView snapshot={snapshot} onSaveConfig={handleSaveConfig} />
-        )}
-        {activeTab === 'policy' && (
-          <PolicyMcpView
-            snapshot={snapshot}
             onSaveConfig={handleSaveConfig}
             onOpenTask={(tid) => {
               setSelectedTaskId(tid);
               setActiveTab('thread');
             }}
           />
-        )}
-        {activeTab === 'settings' && (
-          <SettingsView snapshot={snapshot} onSaveConfig={handleSaveConfig} />
         )}
         {activeTab === 'thread' && activeTask && (
           <ThreadView
@@ -619,16 +495,32 @@ export function App() {
             agentHealthMap={agentHealthMap}
             onDeleted={() => {
               setSelectedTaskId(null);
+              setActiveTab('home');
+            }}
+          />
+        )}
+        {activeTab === 'thread' && !activeTask && (
+          <AgentHomeView
+            snapshot={snapshot}
+            agentHealthMap={agentHealthMap}
+            onSaveConfig={handleSaveConfig}
+            onOpenTask={(tid) => {
+              setSelectedTaskId(tid);
+              setActiveTab('thread');
+            }}
+            onOpenInbox={(issueKey) => {
+              if (issueKey) setSelectedIssueKey(issueKey);
               setActiveTab('inbox');
             }}
+            onOpenSetup={() => setActiveTab('setup')}
           />
         )}
       </main>
 
       {confirmClearTasks && (
         <ConfirmDialog
-          title="清空已结束线程"
-          description="确认清空已结束（已完成 / 已失败 / 已停止）的历史交付线程记录？正在运行或等待人工审批的线程将被保留。"
+          title="清空已结束会话"
+          description="确认清空已结束（已完成 / 已失败 / 已停止）的历史会话记录？正在运行或等待审批的会话将被保留。"
           confirmLabel="确认清空"
           danger
           onCancel={() => setConfirmClearTasks(false)}
@@ -642,7 +534,7 @@ export function App() {
               activeTask.status !== 'waiting_approval'
             ) {
               setSelectedTaskId(null);
-              if (activeTab === 'thread') setActiveTab('inbox');
+              if (activeTab === 'thread') setActiveTab('home');
             }
           }}
         />

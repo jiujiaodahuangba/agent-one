@@ -949,6 +949,8 @@ export interface AppConfig {
   services: ServiceAsset[];
   rules: RoutePolicyRule[];
   environments: ProjectEnvProfile[];
+  /** Freeform natural-language preferences & team conventions (CLAUDE.md-style memory) */
+  agentMemory?: string;
   policy: {
     /** Global master kill switch (AND semantics with per-rule autoTriggerOnNewIssue and full-auto) */
     allowAutonomousExecution: boolean;
@@ -1049,6 +1051,17 @@ export interface AgentiSnapshot {
   status: MonitorStatus;
 }
 
+export interface WorkspaceScanSummary {
+  ok: boolean;
+  rootDir: string;
+  discoveredCount: number;
+  addedCount: number;
+  skippedCount: number;
+  serviceNames: string[];
+  warnings: string[];
+  error?: string;
+}
+
 export interface AgentiApi {
   platform: string;
   getSnapshot: () => Promise<AgentiSnapshot>;
@@ -1102,6 +1115,18 @@ export interface AgentiApi {
     promptTemplateId?: string;
     extraPrompt?: string;
   }) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
+  startChatTask: (params: {
+    prompt: string;
+    agentId?: string;
+    model?: string;
+    reasoningEffort?: AgentConfig['reasoningEffort'];
+    mode?: DispatchMode;
+    autonomyLevel?: AutonomyLevel;
+    repoPath?: string;
+    serviceId?: string;
+    baseBranch?: string;
+  }) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
+  scanWorkspace: (rootDir: string) => Promise<WorkspaceScanSummary>;
   refreshTask: (taskId: string) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
   sendTaskMessage: (taskId: string, message: string) => Promise<{ ok: boolean; error?: string }>;
   continueTaskWithAgent: (params: {

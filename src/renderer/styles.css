@@ -1759,6 +1759,211 @@ textarea {
 }
 
 /* ============================================================================
+   Conversational Agent Home & Minimal Setup Views
+   ============================================================================ */
+.agent-home-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.agent-home-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 28px 28px 40px;
+}
+
+.agent-home-inner {
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.agent-hero {
+  text-align: center;
+  padding: 22px 12px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-hero-emblem {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  background: var(--primary-gradient);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 28px -6px rgba(79, 70, 229, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  margin-bottom: 4px;
+}
+
+.agent-hero h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+.agent-hero p {
+  margin: 0;
+  max-width: 560px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.agent-home-composer {
+  width: 100%;
+  max-width: 100%;
+}
+
+.quick-prompts-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quick-prompt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 9999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs), var(--glass-highlight);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+[data-theme='dark'] .quick-prompt-chip {
+  border-color: var(--border-subtle);
+}
+.quick-prompt-chip:hover {
+  background: var(--glass-active);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+}
+.quick-prompt-chip svg {
+  color: var(--accent-text);
+}
+
+.onboarding-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 15px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.onboarding-tile:hover:not(:disabled) {
+  background: var(--glass-active);
+  border-color: var(--border-hover);
+  box-shadow: var(--shadow-sm);
+}
+.onboarding-tile strong {
+  font-size: 13px;
+}
+.onboarding-tile span {
+  font-size: 11.75px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.home-issue-mini {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.home-issue-mini:hover {
+  background: var(--glass-hover);
+  border-color: var(--border-hover);
+}
+
+.tier-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 15px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.tier-card:hover {
+  background: var(--glass-hover);
+  border-color: var(--border-hover);
+}
+.tier-card.active {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(56, 189, 248, 0.06) 100%),
+    var(--glass-card-strong);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--ring), var(--shadow-sm);
+}
+.tier-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+}
+.tier-card-top svg {
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+.tier-check {
+  margin-left: auto;
+  color: var(--primary) !important;
+}
+.tier-card p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.advanced-embed-frame {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  height: 620px;
+  display: flex;
+  flex-direction: column;
+  background: var(--glass-sidebar);
+}
+
+/* ============================================================================
    Soft Glass Floating Desktop Toast
    ============================================================================ */
 .toast-root {
