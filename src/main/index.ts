@@ -674,6 +674,7 @@ function registerIpcHandlers(): void {
     'agenti:registerMcpClient',
     (_e, client: McpClientRegistrationStatus['client']) => {
       const res = registerMcpClientConfig(client, orchestrator!.getBridgeScriptPath());
+      orchestrator?.invalidateMcpStatusesCache();
       orchestrator?.emitState();
       return res;
     },

@@ -1705,15 +1705,95 @@ export async function runAgentFollowUp(params: {
   throw new Error(`执行器「${agent.name}」不支持会话追问`);
 }
 
+export interface RefreshedT3TaskState {
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  rawStatus: string;
+  activeRunId?: string;
+  latestRunId?: string;
+  providerInstanceId?: string;
+  model?: string;
+  pendingRequestCount?: number;
+  summary: string;
+  workDir?: string;
+  messages: Array<{ role: 'user' | 'assistant' | 'system'; text: string; createdAt?: string }>;
+}
+
+/**
+ * Prevents a stale `idle`/`completed` status from the previous T3 turn from prematurely
+ * closing a brand-new follow-up turn before T3 Code flips `activeRunId` / `latestRunId`.
+ */
+export function shouldIgnoreStaleT3Idle(params: {
+  state: Pick<RefreshedT3TaskState, 'status' | 'activeRunId' | 'latestRunId'>;
+  nowMs: number;
+  graceUntilMs: number;
+  prevRunId?: string;
+}): boolean {
+  const { state, nowMs, graceUntilMs, prevRunId } = params;
+  if (state.activeRunId) return false;
+  if (state.status !== 'completed' && state.status !== 'stopped') return false;
+  if (nowMs >= graceUntilMs) return false;
+  if (prevRunId && state.latestRunId && state.latestRunId !== prevRunId) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Merges T3 Code messages with existing local Agenti messages, preserving local `system`
+ * audit messages plus `createdAt`, `meta`, and `steps` on unchanged entries.
+ */
+export function mergeSyncedT3Messages<
+  T extends { role: 'user' | 'assistant' | 'system'; text: string; createdAt: string; meta?: any; steps?: any },
+>(
+  localMessages: T[],
+  remoteMessages: Array<{ role: 'user' | 'assistant' | 'system'; text: string; createdAt?: string }>,
+  fallbackIso = new Date().toISOString(),
+): { messages: T[]; changed: boolean } {
+  if (remoteMessages.length === 0) {
+    return { messages: localMessages, changed: false };
+  }
+
+  const localNonSystem = localMessages.filter((m) => m.role !== 'system');
+  const localSystems = localMessages.filter((m) => m.role === 'system');
+  const mergedNonSystem: T[] = remoteMessages.map((rm, idx) => {
+    const exactMatch = localNonSystem[idx];
+    const reused =
+      exactMatch && exactMatch.role === rm.role && exactMatch.text === rm.text
+        ? exactMatch
+        : localNonSystem.find((lm) => lm.role === rm.role && lm.text === rm.text);
+    if (reused) {
+      return {
+        ...reused,
+        role: rm.role,
+        text: rm.text,
+        createdAt: rm.createdAt || reused.createdAt || fallbackIso,
+      };
+    }
+    return {
+      role: rm.role,
+      text: rm.text,
+      createdAt: rm.createdAt || fallbackIso,
+    } as T;
+  });
+
+  const changed =
+    mergedNonSystem.length !== localNonSystem.length ||
+    mergedNonSystem.some(
+      (m, i) => m.role !== localNonSystem[i]?.role || m.text !== localNonSystem[i]?.text,
+    );
+  if (!changed) {
+    return { messages: localMessages, changed: false };
+  }
+
+  // Keep Agenti-only system notices (e.g. auto-triage badge, approval/interrupt notices)
+  const merged: T[] = [...mergedNonSystem, ...localSystems];
+  return { messages: merged, changed: true };
+}
+
 export async function refreshT3TaskState(
   agent: AgentConfig,
   sessionId: string,
-): Promise<{
-  status: 'running' | 'completed' | 'failed' | 'stopped';
-  summary: string;
-  workDir?: string;
-  messages: Array<{ role: 'user' | 'assistant' | 'system'; text: string; createdAt: string }>;
-}> {
+): Promise<RefreshedT3TaskState> {
   const bin = resolveAgentCliPath(agent);
   const res = await spawnCommand(bin, ['thread', 'show', '--messages', '20', '--json', sessionId], {
     timeoutMs: 25_000,
@@ -1723,21 +1803,43 @@ export async function refreshT3TaskState(
   }
   try {
     const parsed = JSON.parse(res.stdout);
+    const threadObj = parsed.thread && typeof parsed.thread === 'object' ? parsed.thread : parsed;
     const rawState = String(
-      parsed.state || parsed.status || parsed.thread?.state || parsed.thread?.status || 'running',
+      parsed.state || parsed.status || threadObj?.state || threadObj?.status || 'running',
     ).toLowerCase();
+    const activeRunId =
+      typeof threadObj?.activeRunId === 'string' && threadObj.activeRunId.trim()
+        ? threadObj.activeRunId.trim()
+        : undefined;
+    const latestRunId =
+      typeof threadObj?.latestRunId === 'string' && threadObj.latestRunId.trim()
+        ? threadObj.latestRunId.trim()
+        : undefined;
+    const providerInstanceId =
+      typeof threadObj?.providerInstanceId === 'string' && threadObj.providerInstanceId.trim()
+        ? threadObj.providerInstanceId.trim()
+        : undefined;
+    const model =
+      typeof threadObj?.model === 'string' && threadObj.model.trim()
+        ? threadObj.model.trim()
+        : undefined;
+    const pendingRequestCount =
+      typeof threadObj?.pendingRequestCount === 'number'
+        ? threadObj.pendingRequestCount
+        : undefined;
     const wtCandidate = String(
       parsed.worktreePath ||
-        parsed.thread?.worktreePath ||
+        threadObj?.worktreePath ||
         parsed.cwd ||
+        threadObj?.cwd ||
         parsed.workspacePath ||
         '',
     ).trim();
     const workDir = wtCandidate && fs.existsSync(wtCandidate) ? wtCandidate : undefined;
     const rawMsgs = Array.isArray(parsed.messages)
       ? parsed.messages
-      : Array.isArray(parsed.thread?.messages)
-        ? parsed.thread.messages
+      : Array.isArray(threadObj?.messages)
+        ? threadObj.messages
         : [];
     const messages = rawMsgs.map((m: any) => ({
       role: (m.role === 'user' ? 'user' : m.role === 'system' ? 'system' : 'assistant') as
@@ -1750,20 +1852,29 @@ export async function refreshT3TaskState(
           : typeof m.content === 'string'
             ? m.content
             : JSON.stringify(m.content || ''),
-      createdAt: String(m.createdAt || new Date().toISOString()),
+      createdAt: typeof m.createdAt === 'string' && m.createdAt.trim() ? m.createdAt.trim() : undefined,
     }));
     const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
     const errText = parsed.error ? String(parsed.error) : '';
-    const status =
-      rawState.includes('idle') || rawState.includes('done') || rawState.includes('complete')
-        ? 'completed'
-        : rawState.includes('stop') || rawState.includes('interrupt') || rawState.includes('cancel')
-          ? 'stopped'
-          : rawState.includes('error') || rawState.includes('fail') || Boolean(errText)
-            ? 'failed'
-            : 'running';
+    const status: RefreshedT3TaskState['status'] = activeRunId
+      ? 'running'
+      : rawState.includes('running') || rawState.includes('busy') || rawState.includes('active')
+        ? 'running'
+        : rawState.includes('idle') || rawState.includes('done') || rawState.includes('complete')
+          ? 'completed'
+          : rawState.includes('stop') || rawState.includes('interrupt') || rawState.includes('cancel')
+            ? 'stopped'
+            : rawState.includes('error') || rawState.includes('fail') || Boolean(errText)
+              ? 'failed'
+              : 'running';
     return {
       status,
+      rawStatus: rawState,
+      activeRunId,
+      latestRunId,
+      providerInstanceId,
+      model,
+      pendingRequestCount,
       summary: (errText || lastAssistant?.text || `线程状态：${rawState}`).slice(0, 800),
       workDir,
       messages,
@@ -1771,6 +1882,7 @@ export async function refreshT3TaskState(
   } catch {
     return {
       status: 'running',
+      rawStatus: 'unknown',
       summary: res.stdout.slice(0, 600) || '已同步',
       messages: [],
     };

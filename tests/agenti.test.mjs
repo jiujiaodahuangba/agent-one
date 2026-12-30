@@ -1982,3 +1982,83 @@ test('DispatchQueue drains queued tasks on finish/cancel/external-release/maxCon
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// 14. T3 State Sync Race Guard & Message Merge Preservation
+// ============================================================================
+test('shouldIgnoreStaleT3Idle prevents premature completed flip after send and mergeSyncedT3Messages preserves system notices & meta', () => {
+  const { shouldIgnoreStaleT3Idle, mergeSyncedT3Messages } = runnerMod.default || runnerMod;
+
+  const now = 10_000;
+  // Stale idle from previous run inside 6s grace window must be ignored
+  assert.equal(
+    shouldIgnoreStaleT3Idle({
+      state: { status: 'completed', activeRunId: undefined, latestRunId: 'run-1' },
+      nowMs: now,
+      graceUntilMs: now + 4000,
+      prevRunId: 'run-1',
+    }),
+    true,
+  );
+  // Once latestRunId advances to run-2, completed IS respected immediately
+  assert.equal(
+    shouldIgnoreStaleT3Idle({
+      state: { status: 'completed', activeRunId: undefined, latestRunId: 'run-2' },
+      nowMs: now,
+      graceUntilMs: now + 4000,
+      prevRunId: 'run-1',
+    }),
+    false,
+  );
+  // Once grace expires, completed IS respected
+  assert.equal(
+    shouldIgnoreStaleT3Idle({
+      state: { status: 'completed', activeRunId: undefined, latestRunId: 'run-1' },
+      nowMs: now + 6000,
+      graceUntilMs: now + 4000,
+      prevRunId: 'run-1',
+    }),
+    false,
+  );
+  // activeRunId present -> never ignored (status is running anyway)
+  assert.equal(
+    shouldIgnoreStaleT3Idle({
+      state: { status: 'running', activeRunId: 'run-2', latestRunId: 'run-2' },
+      nowMs: now,
+      graceUntilMs: now + 4000,
+      prevRunId: 'run-1',
+    }),
+    false,
+  );
+
+  // Message merge preserves local system messages and existing createdAt/meta/steps
+  const local = [
+    { role: 'system', text: '🤖 自动分诊接单', createdAt: '2026-12-30T10:00:00.000Z' },
+    { role: 'user', text: '修一下 #1', createdAt: '2026-12-30T10:00:01.000Z' },
+    {
+      role: 'assistant',
+      text: '已定位',
+      createdAt: '2026-12-30T10:00:05.000Z',
+      meta: { agentName: 'T3 Code' },
+    },
+  ];
+  const unchanged = mergeSyncedT3Messages(local, [
+    { role: 'user', text: '修一下 #1' },
+    { role: 'assistant', text: '已定位' },
+  ]);
+  assert.equal(unchanged.changed, false);
+
+  const updated = mergeSyncedT3Messages(local, [
+    { role: 'user', text: '修一下 #1' },
+    { role: 'assistant', text: '已定位' },
+    { role: 'assistant', text: '已完成修复并发布' },
+  ]);
+  assert.equal(updated.changed, true);
+  assert.equal(updated.messages.filter((m) => m.role === 'system').length, 1);
+  assert.equal(
+    updated.messages.find((m) => m.text === '已定位')?.createdAt,
+    '2026-12-30T10:00:05.000Z',
+  );
+  assert.equal(updated.messages.find((m) => m.text === '已定位')?.meta?.agentName, 'T3 Code');
+  assert.ok(updated.messages.some((m) => m.text === '已完成修复并发布'));
+});

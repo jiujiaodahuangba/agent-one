@@ -12,6 +12,7 @@ import {
 export function buildAgentHealthCacheKey(agent: AgentConfig, projectPaths: string[]): string {
   return JSON.stringify([
     agent.id,
+    agent.enabled,
     agent.kind,
     agent.cliPath || '',
     agent.customCommand || '',

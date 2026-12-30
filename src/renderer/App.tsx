@@ -61,6 +61,9 @@ export function App() {
   const [agentHealthMap, setAgentHealthMap] = useState<Record<string, AgentHealthStatus>>({});
   const [checkingHealth, setCheckingHealth] = useState(false);
   const draggingRef = useRef(false);
+  const lastFocusSyncRef = useRef(0);
+  const snapshotRef = useRef<AgentiSnapshot | null>(null);
+  snapshotRef.current = snapshot;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -121,12 +124,28 @@ export function App() {
       setActiveTab('thread');
     });
 
+    const onWindowFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 15_000) return;
+      lastFocusSyncRef.current = now;
+      void refreshAgentsHealth(false);
+      // Immediately sync active T3 Code threads when returning to Agenti
+      const liveT3Tasks = (snapshotRef.current?.tasks || []).filter(
+        (t) => t.agentKind === 't3' && Boolean(t.sessionId) && (t.status === 'running' || t.status === 'waiting_approval'),
+      );
+      for (const t of liveT3Tasks.slice(0, 6)) {
+        void window.agenti.refreshTask(t.id);
+      }
+    };
+    window.addEventListener('focus', onWindowFocus);
+
     return () => {
       offState();
       offTheme();
       offHealth();
       offFocusIssue();
       offFocusTask();
+      window.removeEventListener('focus', onWindowFocus);
     };
   }, []);
 
@@ -160,12 +179,14 @@ export function App() {
         const old = prevAgents.find((x) => x.id === a.id);
         return (
           !old ||
+          old.enabled !== a.enabled ||
           (old.t3Provider || '') !== (a.t3Provider || '') ||
-          (old.cliPath || '') !== (a.cliPath || '')
+          (old.cliPath || '') !== (a.cliPath || '') ||
+          (old.customCommand || '') !== (a.customCommand || '')
         );
       });
       if (changedAgents.length > 0) {
-        void refreshAgentsHealth(false, changedAgents);
+        void refreshAgentsHealth(true, changedAgents);
       }
     }
     return res.ok;

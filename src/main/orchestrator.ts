@@ -66,11 +66,13 @@ import {
   checkRepoGitPreflight,
   interruptT3Thread,
   isAbortError,
+  mergeSyncedT3Messages,
   openAgentApp,
   refreshT3TaskState,
   resolveEffectiveAgentModel,
   runAgentFollowUp,
   runAgentStart,
+  shouldIgnoreStaleT3Idle,
 } from './agent-runtime/runner';
 import { DispatchQueue } from './dispatchQueue';
 import {
@@ -113,6 +115,11 @@ export class AgentiOrchestrator {
   private parkedTimer: NodeJS.Timeout | null = null;
   private t3Watchers = new Map<string, NodeJS.Timeout>();
   private t3WatcherFailures = new Map<string, number>();
+  private t3RefreshInFlight = new Map<string, Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>>();
+  private t3SendGraceByTask = new Map<string, { untilMs: number; prevRunId?: string }>();
+  private t3LastRunIdByTask = new Map<string, string>();
+  private mcpStatusesCache: { fetchedAt: number; bridgePath: string; items: ReturnType<typeof inspectMcpClientRegistrations> } | null = null;
+  private emitThrottleTimer: NodeJS.Timeout | null = null;
   private checking = false;
   private lastCheckAt: string | null = null;
   private lastError: string | null = null;
@@ -184,6 +191,7 @@ export class AgentiOrchestrator {
     if (cfg.mcp.autoSyncBridge) {
       const synced = syncBridgeToStableUserDir(this.devRepoRoot);
       this.bridgeScriptPath = synced.bridgeScriptPath;
+      this.invalidateMcpStatusesCache();
     }
     if (cfg.mcp.enabled) {
       if (!this.mcpServer.isListening()) {
@@ -198,10 +206,18 @@ export class AgentiOrchestrator {
     }
 
     if (cfg.webhook.enabled) {
-      this.webhookServer.stop();
+      if (this.emitThrottleTimer) {
+      clearTimeout(this.emitThrottleTimer);
+      this.emitThrottleTimer = null;
+    }
+    this.webhookServer.stop();
       await this.startWebhook();
     } else {
-      this.webhookServer.stop();
+      if (this.emitThrottleTimer) {
+      clearTimeout(this.emitThrottleTimer);
+      this.emitThrottleTimer = null;
+    }
+    this.webhookServer.stop();
     }
 
     if (cfg.monitor.enabled) {
@@ -273,7 +289,7 @@ export class AgentiOrchestrator {
           this.stopT3Watcher(taskId);
         }
       }
-    }, 2000);
+    }, 1500);
     this.t3Watchers.set(taskId, timer);
   }
 
@@ -296,6 +312,10 @@ export class AgentiOrchestrator {
     }
     for (const tid of Array.from(this.t3Watchers.keys())) {
       this.stopT3Watcher(tid);
+    }
+    if (this.emitThrottleTimer) {
+      clearTimeout(this.emitThrottleTimer);
+      this.emitThrottleTimer = null;
     }
     this.webhookServer.stop();
     await this.mcpServer.stop();
@@ -328,6 +348,28 @@ export class AgentiOrchestrator {
     };
   }
 
+  invalidateMcpStatusesCache(): void {
+    this.mcpStatusesCache = null;
+  }
+
+  private getCachedMcpClientStatuses(): ReturnType<typeof inspectMcpClientRegistrations> {
+    const now = Date.now();
+    if (
+      this.mcpStatusesCache &&
+      this.mcpStatusesCache.bridgePath === this.bridgeScriptPath &&
+      now - this.mcpStatusesCache.fetchedAt < 10_000
+    ) {
+      return this.mcpStatusesCache.items;
+    }
+    const items = inspectMcpClientRegistrations(this.bridgeScriptPath);
+    this.mcpStatusesCache = {
+      fetchedAt: now,
+      bridgePath: this.bridgeScriptPath,
+      items,
+    };
+    return items;
+  }
+
   getSnapshot(): AgentiSnapshot {
     return {
       config: this.store.getConfig(),
@@ -340,14 +382,26 @@ export class AgentiOrchestrator {
       serviceAlerts: this.store.getServiceAlerts(),
       memorySuggestions: this.store.getMemorySuggestions(),
       issueEvents: this.store.getIssueEvents(),
-      mcpClientStatuses: inspectMcpClientRegistrations(this.bridgeScriptPath),
+      mcpClientStatuses: this.getCachedMcpClientStatuses(),
       logs: this.store.getLogs(),
       status: this.getStatus(),
     };
   }
 
   emitState(): void {
+    if (this.emitThrottleTimer) {
+      clearTimeout(this.emitThrottleTimer);
+      this.emitThrottleTimer = null;
+    }
     this.cb.onStateUpdated(this.getSnapshot());
+  }
+
+  private emitStateThrottled(minIntervalMs = 150): void {
+    if (this.emitThrottleTimer) return;
+    this.emitThrottleTimer = setTimeout(() => {
+      this.emitThrottleTimer = null;
+      this.cb.onStateUpdated(this.getSnapshot());
+    }, minIntervalMs);
   }
 
   private startWebhook(): Promise<void> {
@@ -570,6 +624,7 @@ export class AgentiOrchestrator {
       autoRegister: Boolean(options?.autoFix),
     });
     if (res.autoRegistered) {
+      this.invalidateMcpStatusesCache();
       this.store.addLog('success', 'mcp', res.message);
       this.emitState();
     }
@@ -1389,8 +1444,7 @@ export class AgentiOrchestrator {
           task.rawLog = rawSnippet;
           if (streamingText !== undefined) task.streamingText = streamingText;
           if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
-          task.updatedAt = new Date().toISOString();
-          this.emitState();
+          this.emitStateThrottled();
         },
       });
       if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) {
@@ -1583,8 +1637,7 @@ export class AgentiOrchestrator {
           task.rawLog = rawSnippet;
           if (streamingText !== undefined) task.streamingText = streamingText;
           if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
-          task.updatedAt = new Date().toISOString();
-          this.emitState();
+          this.emitStateThrottled();
         },
       });
       if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) {
@@ -1687,7 +1740,27 @@ export class AgentiOrchestrator {
     }
   }
 
+  private markT3SendPending(taskId: string): void {
+    this.t3SendGraceByTask.set(taskId, {
+      untilMs: Date.now() + 6_000,
+      prevRunId: this.t3LastRunIdByTask.get(taskId),
+    });
+  }
+
   async refreshTask(taskId: string): Promise<{ ok: boolean; task?: DeliveryTask; error?: string }> {
+    const inFlight = this.t3RefreshInFlight.get(taskId);
+    if (inFlight) return inFlight;
+
+    const promise = this.performRefreshTask(taskId).finally(() => {
+      this.t3RefreshInFlight.delete(taskId);
+    });
+    this.t3RefreshInFlight.set(taskId, promise);
+    return promise;
+  }
+
+  private async performRefreshTask(
+    taskId: string,
+  ): Promise<{ ok: boolean; task?: DeliveryTask; error?: string }> {
     const task = this.store.getTask(taskId);
     if (!task) return { ok: false, error: `未找到任务线程: ${taskId}` };
     const agent = this.store.getConfig().agents.find((a) => a.id === task.agentId);
@@ -1696,32 +1769,78 @@ export class AgentiOrchestrator {
     }
     try {
       const state = await refreshT3TaskState(agent, task.sessionId);
-      task.summary = state.summary;
+      const grace = this.t3SendGraceByTask.get(taskId);
+      const ignoringStaleIdle =
+        grace &&
+        shouldIgnoreStaleT3Idle({
+          state,
+          nowMs: Date.now(),
+          graceUntilMs: grace.untilMs,
+          prevRunId: grace.prevRunId,
+        });
+      if (state.latestRunId) {
+        this.t3LastRunIdByTask.set(taskId, state.latestRunId);
+      }
+      if (!ignoringStaleIdle && grace && (state.activeRunId || state.latestRunId !== grace.prevRunId || Date.now() >= grace.untilMs)) {
+        this.t3SendGraceByTask.delete(taskId);
+      }
+
+      let changed = false;
+      const effectiveSummary =
+        state.pendingRequestCount && state.pendingRequestCount > 0 && state.status === 'running'
+          ? `等待 T3 Code 交互确认 (${state.pendingRequestCount}) · ${state.summary}`
+          : state.summary;
+      if (effectiveSummary && task.summary !== effectiveSummary) {
+        task.summary = effectiveSummary;
+        changed = true;
+      }
+      if (state.providerInstanceId && state.providerInstanceId !== task.t3Provider) {
+        task.t3Provider = state.providerInstanceId;
+        changed = true;
+      }
+      if (state.model && state.model !== task.model) {
+        task.model = state.model;
+        changed = true;
+      }
       if (state.workDir && state.workDir !== task.workDir) {
         task.workDir = state.workDir;
         if (path.resolve(state.workDir).toLowerCase() !== path.resolve(task.repoPath).toLowerCase()) {
           task.baselineDirtyFiles = {};
         }
+        changed = true;
       }
       if (state.messages.length > 0) {
-        task.messages = state.messages.map((m) => ({
-          role: m.role,
-          text: m.text,
-          createdAt: m.createdAt,
-        }));
+        const merged = mergeSyncedT3Messages(task.messages, state.messages);
+        if (merged.changed) {
+          task.messages = merged.messages;
+          changed = true;
+        }
       }
+
       const prevStatus = task.status;
       this.syncPendingApprovalOptionsForTask(task);
       const hasPendingApproval = this.policyGate
         .listApprovals()
         .some((a) => a.taskId === task.id && a.status === 'pending');
+
       if (hasPendingApproval) {
-        task.status = 'waiting_approval';
-        task.phase = 'waiting_approval';
+        if (task.status !== 'waiting_approval' || task.phase !== 'waiting_approval') {
+          task.status = 'waiting_approval';
+          task.phase = 'waiting_approval';
+          changed = true;
+        }
         this.dispatchQueue.releaseExternal(task.id);
+      } else if (ignoringStaleIdle) {
+        if (task.status !== 'running') {
+          task.status = 'running';
+          task.phase = 'investigating';
+          changed = true;
+        }
+      } else if (task.status === 'stopped' && state.status === 'completed') {
+        // Keep user-initiated 'stopped' label unless T3 actually starts running again
+        this.stopT3Watcher(task.id);
       } else {
-        task.status = state.status;
-        task.phase =
+        const nextPhase =
           state.status === 'completed'
             ? 'completed'
             : state.status === 'stopped'
@@ -1729,14 +1848,27 @@ export class AgentiOrchestrator {
               : state.status === 'failed'
                 ? 'failed'
                 : 'investigating';
-        if (state.status !== 'running') {
+        if (task.status !== state.status || task.phase !== nextPhase) {
+          task.status = state.status;
+          task.phase = nextPhase;
+          changed = true;
+        }
+        if (state.status === 'running') {
+          this.startT3Watcher(task.id);
+        } else {
           this.stopT3Watcher(task.id);
         }
       }
-      task.updatedAt = new Date().toISOString();
-      this.store.upsertTask(task);
-      this.emitState();
-      if (prevStatus === 'running' && (task.status === 'completed' || task.status === 'failed' || task.status === 'stopped')) {
+
+      if (changed) {
+        task.updatedAt = new Date().toISOString();
+        this.store.upsertTask(task);
+        this.emitState();
+      }
+      if (
+        prevStatus === 'running' &&
+        (task.status === 'completed' || task.status === 'failed' || task.status === 'stopped')
+      ) {
         this.recordTaskFinishedEvent(task);
         if (task.status !== 'stopped') this.cb.onTaskFinished?.(task);
       }
@@ -1954,10 +2086,11 @@ export class AgentiOrchestrator {
               task.rawLog = rawSnippet;
               if (streamingText !== undefined) task.streamingText = streamingText;
               if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
-              this.emitState();
+              this.emitStateThrottled();
             },
           });
         } else {
+          if (effectiveAgent.kind === 't3') this.markT3SendPending(task.id);
           out = await runAgentFollowUp({
             agent: effectiveAgent,
             sessionId: task.sessionId!,
@@ -1973,7 +2106,7 @@ export class AgentiOrchestrator {
               task.rawLog = rawSnippet;
               if (streamingText !== undefined) task.streamingText = streamingText;
               if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
-              this.emitState();
+              this.emitStateThrottled();
             },
           });
         }
@@ -2280,6 +2413,7 @@ export class AgentiOrchestrator {
       this.store.upsertTask(task);
       this.emitState();
       try {
+        if (agent.kind === 't3') this.markT3SendPending(task.id);
         const out = await runAgentFollowUp({
           agent,
           sessionId: task.sessionId!,
@@ -2295,7 +2429,7 @@ export class AgentiOrchestrator {
             task.rawLog = rawSnippet;
             if (streamingText !== undefined) task.streamingText = streamingText;
             if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
-            this.emitState();
+            this.emitStateThrottled();
           },
         });
         const durationMs = Date.now() - startMs;

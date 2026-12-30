@@ -173,7 +173,18 @@ export function ThreadView({
     setExpandedFile(null);
     setFileDiffText('');
     setExpandedInitialPrompt(false);
+    // Immediately sync T3 Code state when opening a T3 thread
+    if (task.agentKind === 't3' && task.sessionId) {
+      void window.agenti.refreshTask(task.id);
+    }
   }, [task.id]);
+
+  // Keep composer provider/model aligned if updated remotely inside T3 Code
+  useEffect(() => {
+    if (task.agentKind !== 't3') return;
+    if (task.t3Provider) setComposerT3Provider(task.t3Provider);
+    if (task.model) setComposerModel(task.model);
+  }, [task.id, task.agentKind, task.t3Provider, task.model]);
 
   useEffect(() => {
     return window.agenti.onDeployLog((payload) => {
@@ -204,7 +215,7 @@ export function ThreadView({
 
   useEffect(() => {
     void loadDiff();
-  }, [task.id, task.workDir, task.updatedAt]);
+  }, [task.id, task.workDir, task.status, task.messages.length]);
 
   const taskApprovals = useMemo(
     () => approvals.filter((a) => a.taskId === task.id),
