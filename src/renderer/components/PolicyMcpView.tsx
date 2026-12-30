@@ -178,7 +178,7 @@ export function PolicyMcpView({
 
           <div className={`settings-master-dim ${draft.policy.allowAutonomousExecution ? '' : 'is-locked'}`}>
             <div className="settings-section-label">执行策略</div>
-            <div className="grid-3">
+            <div className="grid-2" style={{ gap: 12 }}>
               <div className="field">
                 <label className="field-label">默认闭环策略级别</label>
                 <select
@@ -223,25 +223,24 @@ export function PolicyMcpView({
                   <option value="pause-for-human">暂停等待人工介入</option>
                 </select>
               </div>
-            </div>
-
-            <div className="settings-inline-bar" style={{ marginTop: 10 }}>
-              <label className="settings-inline-item">
-                <span>单任务最大发版失败重试</span>
-                <input
-                  className="input input-sm"
-                  type="number"
-                  min={0}
-                  max={10}
-                  value={draft.policy.gates.maxDeployRetriesPerTask}
-                  onChange={(e) =>
-                    mutateGates({
-                      maxDeployRetriesPerTask: Math.max(0, Number(e.target.value) || 0),
-                    })
-                  }
-                />
-                <span className="settings-inline-unit">次</span>
-              </label>
+              <div className="field">
+                <label className="field-label">单任务最大发版失败重试次数</label>
+                <div className="settings-field-inline">
+                  <input
+                    className="input input-sm"
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={draft.policy.gates.maxDeployRetriesPerTask}
+                    onChange={(e) =>
+                      mutateGates({
+                        maxDeployRetriesPerTask: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                  />
+                  <span className="settings-inline-unit">次（0 为不自动重试）</span>
+                </div>
+              </div>
             </div>
 
             <div className="settings-divider" />

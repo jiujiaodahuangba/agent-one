@@ -438,17 +438,24 @@ export function AssetsView({
         <div className="tabs">
           <button
             type="button"
-            className={`tab-btn ${tab === 'services' ? 'active' : ''}`}
-            onClick={() => setTab('services')}
-          >
-            服务资产 ({draft.services.length})
-          </button>
-          <button
-            type="button"
             className={`tab-btn ${tab === 'servers' ? 'active' : ''}`}
             onClick={() => setTab('servers')}
           >
             SSH 服务器 ({draft.servers.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${tab === 'envs' ? 'active' : ''}`}
+            onClick={() => setTab('envs')}
+          >
+            项目环境 ({draft.environments.length})
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${tab === 'services' ? 'active' : ''}`}
+            onClick={() => setTab('services')}
+          >
+            服务资产 ({draft.services.length})
           </button>
           <button
             type="button"
@@ -463,13 +470,6 @@ export function AssetsView({
             onClick={() => setTab('routes')}
           >
             路由与闭环 ({draft.rules.length})
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${tab === 'envs' ? 'active' : ''}`}
-            onClick={() => setTab('envs')}
-          >
-            项目环境 ({draft.environments.length})
           </button>
         </div>
 

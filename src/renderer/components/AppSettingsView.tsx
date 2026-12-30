@@ -44,25 +44,25 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
   items: ReadonlyArray<SettingsNavItem>;
 }> = [
   {
-    label: '常规',
+    label: '接入准备',
     items: [
-      { id: 'settings', label: '系统与日志', icon: Settings },
-      { id: 'policy', label: '门禁与 MCP', icon: ShieldCheck },
-    ],
-  },
-  {
-    label: '资源与接入',
-    items: [
-      { id: 'assets', label: '项目与服务', icon: Boxes },
       { id: 'sources', label: '缺陷来源', icon: Bug },
       { id: 'agents', label: 'AI 执行器', icon: Bot },
+      { id: 'assets', label: '项目与服务', icon: Boxes },
       { id: 'templates', label: '模板与分工', icon: BookOpen },
     ],
   },
   {
-    label: '运维',
+    label: '交付与运维',
     items: [
+      { id: 'policy', label: '门禁与 MCP', icon: ShieldCheck },
       { id: 'release', label: '发布控制台', icon: Rocket },
+    ],
+  },
+  {
+    label: '系统',
+    items: [
+      { id: 'settings', label: '系统与日志', icon: Settings },
     ],
   },
 ];
