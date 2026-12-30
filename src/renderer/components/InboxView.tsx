@@ -362,6 +362,151 @@ export function InboxView({
     (priorityFilter !== 'all' ? 1 : 0) +
     (taskFilter !== 'all' ? 1 : 0);
 
+  const resetFilters = () => {
+    setQuery('');
+    setSourceFilter('all');
+    setIssueStatus('all');
+    setPriorityFilter('all');
+    setTaskFilter('all');
+    setHideClosed(true);
+  };
+
+  const renderFilterBar = (wide = false) => (
+    <div className={wide ? 'inbox-empty-toolbar' : 'filter-bar'}>
+      <div className={wide ? 'inbox-empty-toolbar-row' : undefined} style={wide ? undefined : { display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ position: 'relative', flex: 1, minWidth: wide ? 220 : undefined, maxWidth: wide ? 360 : undefined }}>
+          <Search
+            size={13}
+            style={{
+              position: 'absolute',
+              left: 9,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--text-muted)',
+            }}
+          />
+          <input
+            className="input input-sm"
+            style={{ paddingLeft: 28 }}
+            placeholder="搜索编号、标题、指派人..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        {wide && (
+          <>
+            <select
+              className="select select-sm"
+              style={{ width: 170 }}
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+            >
+              <option value="all">全部来源</option>
+              {config.sources.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={`btn btn-sm ${hideClosed ? 'btn-primary' : ''}`}
+              onClick={() => setHideClosed((v) => !v)}
+              title="切换是否隐藏已解决/已关闭缺陷"
+            >
+              {hideClosed ? '仅未解决' : '含已关闭'}
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className={`btn btn-sm ${filtersOpen || secondaryFilterCount > 0 ? 'btn-primary' : ''}`}
+          title="展开高级筛选"
+          onClick={() => setFiltersOpen((v) => !v)}
+        >
+          <SlidersHorizontal size={12} />
+          {secondaryFilterCount > 0 ? `筛选 (${secondaryFilterCount})` : '筛选'}
+        </button>
+        {hasActiveFilter && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ padding: '0 6px' }}
+            title="重置筛选条件"
+            onClick={resetFilters}
+          >
+            <RotateCcw size={12} />
+          </button>
+        )}
+      </div>
+
+      {!wide && (
+        <div className="filter-row">
+          <select
+            className="select select-sm"
+            style={{ flex: 1 }}
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+          >
+            <option value="all">全部来源</option>
+            {config.sources.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={`btn btn-sm ${hideClosed ? 'btn-primary' : ''}`}
+            onClick={() => setHideClosed((v) => !v)}
+            title="切换是否隐藏已解决/已关闭缺陷"
+          >
+            {hideClosed ? '仅未解决' : '含已关闭'}
+          </button>
+        </div>
+      )}
+
+      {filtersOpen && (
+        <div className={wide ? 'filter-drawer is-wide' : 'filter-drawer'}>
+          <select
+            className="select select-sm"
+            value={issueStatus}
+            onChange={(e) => setIssueStatus(e.target.value)}
+          >
+            <option value="all">全部状态</option>
+            {statusOptions.map((st) => (
+              <option key={st} value={st}>
+                {formatIssueStatusLabel(st)}
+              </option>
+            ))}
+          </select>
+          <select
+            className="select select-sm"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+          >
+            <option value="all">全部优先级</option>
+            {priorityOptions.map((p) => (
+              <option key={p} value={p}>
+                P:{p}
+              </option>
+            ))}
+          </select>
+          <select
+            className="select select-sm"
+            value={taskFilter}
+            onChange={(e) => setTaskFilter(e.target.value as typeof taskFilter)}
+          >
+            <option value="all">处理状态</option>
+            <option value="pending">待处理</option>
+            <option value="running">AI 处理中</option>
+            <option value="completed">已完成</option>
+          </select>
+        </div>
+      )}
+    </div>
+  );
+
   const selectedServiceObj = useMemo(
     () => config.services.find((s) => s.id === serviceId) || null,
     [config.services, serviceId],
@@ -403,130 +548,78 @@ export function InboxView({
         <EmptyState
           icon={<Inbox size={36} />}
           title="尚未配置缺陷来源"
-          description="前往「缺陷来源」添加禅道、GitHub、GitLab、自定义 REST 或 Webhook 后即可自动同步缺陷。"
+          description="前往「连接与记忆」或「设置 → 缺陷来源」添加禅道、GitHub、GitLab、自定义 REST 或 Webhook 后即可自动同步缺陷。"
           action={
             <button type="button" className="btn btn-primary" onClick={() => onNavigate('sources')}>
               配置缺陷来源
             </button>
           }
         />
+      ) : visibleIssues.length === 0 && !selectedIssue ? (
+        <div className="inbox-empty-layout">
+          {renderFilterBar(true)}
+          {notice && (
+            <div style={{ padding: '12px 20px 0' }}>
+              <NoticeBanner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />
+            </div>
+          )}
+          <EmptyState
+            icon={<Inbox size={34} />}
+            title={
+              showParkedOnly
+                ? '暂无已挂起缺陷'
+                : hideClosed && issues.length > 0
+                  ? '当前没有未解决缺陷'
+                  : hasActiveFilter
+                    ? '当前筛选条件下暂无缺陷'
+                    : '暂无同步到的缺陷'
+            }
+            description={
+              showParkedOnly
+                ? '挂起后的缺陷会暂存在这里，避免打扰当前待办列表。'
+                : hideClosed && issues.length > 0
+                  ? `已同步 ${issues.length} 条缺陷，目前没有符合条件的未解决缺陷。`
+                  : hasActiveFilter
+                    ? '可以调整搜索关键词、来源或高级筛选条件后重试。'
+                    : `已连接 ${config.sources.length} 个缺陷来源，可点击「立即同步」拉取最新数据。`
+            }
+            action={
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
+                {showParkedOnly && (
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowParkedOnly(false)}>
+                    返回待办列表
+                  </button>
+                )}
+                {!showParkedOnly && hideClosed && issues.length > 0 && (
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setHideClosed(false)}>
+                    显示全部（含已关闭）
+                  </button>
+                )}
+                {!showParkedOnly && hasActiveFilter && (
+                  <button type="button" className="btn btn-sm" onClick={resetFilters}>
+                    <RotateCcw size={12} /> 重置筛选
+                  </button>
+                )}
+                {!showParkedOnly && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${issues.length === 0 && !hasActiveFilter ? 'btn-primary' : ''}`}
+                    disabled={syncing}
+                    onClick={() => void handleSyncNow()}
+                  >
+                    <RefreshCw size={12} className={syncing ? 'spin' : ''} />
+                    {syncing ? '同步中...' : '立即同步'}
+                  </button>
+                )}
+              </div>
+            }
+          />
+        </div>
       ) : (
         <div className="split-container" ref={splitContainerRef}>
           {/* Left: Issue List */}
           <div className="split-list-pane" style={{ width: listWidth }}>
-            <div className="filter-bar">
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <div style={{ position: 'relative', flex: 1 }}>
-                  <Search
-                    size={13}
-                    style={{
-                      position: 'absolute',
-                      left: 9,
-                      top: '50%',
-                      transform: 'translateY(-50%)',
-                      color: 'var(--text-muted)',
-                    }}
-                  />
-                  <input
-                    className="input input-sm"
-                    style={{ paddingLeft: 28 }}
-                    placeholder="搜索编号、标题、指派人..."
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${filtersOpen || secondaryFilterCount > 0 ? 'btn-primary' : ''}`}
-                  title="展开高级筛选"
-                  onClick={() => setFiltersOpen((v) => !v)}
-                >
-                  <SlidersHorizontal size={12} />
-                  {secondaryFilterCount > 0 ? `筛选 (${secondaryFilterCount})` : '筛选'}
-                </button>
-                {hasActiveFilter && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ padding: '0 6px' }}
-                    title="重置筛选条件"
-                    onClick={() => {
-                      setQuery('');
-                      setSourceFilter('all');
-                      setIssueStatus('all');
-                      setPriorityFilter('all');
-                      setTaskFilter('all');
-                      setHideClosed(true);
-                    }}
-                  >
-                    <RotateCcw size={12} />
-                  </button>
-                )}
-              </div>
-
-              <div className="filter-row">
-                <select
-                  className="select select-sm"
-                  style={{ flex: 1 }}
-                  value={sourceFilter}
-                  onChange={(e) => setSourceFilter(e.target.value)}
-                >
-                  <option value="all">全部来源</option>
-                  {config.sources.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${hideClosed ? 'btn-primary' : ''}`}
-                  onClick={() => setHideClosed((v) => !v)}
-                  title="切换是否隐藏已解决/已关闭缺陷"
-                >
-                  {hideClosed ? '仅未解决' : '含已关闭'}
-                </button>
-              </div>
-
-              {filtersOpen && (
-                <div className="filter-drawer">
-                  <select
-                    className="select select-sm"
-                    value={issueStatus}
-                    onChange={(e) => setIssueStatus(e.target.value)}
-                  >
-                    <option value="all">全部状态</option>
-                    {statusOptions.map((st) => (
-                      <option key={st} value={st}>
-                        {formatIssueStatusLabel(st)}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    className="select select-sm"
-                    value={priorityFilter}
-                    onChange={(e) => setPriorityFilter(e.target.value)}
-                  >
-                    <option value="all">全部优先级</option>
-                    {priorityOptions.map((p) => (
-                      <option key={p} value={p}>
-                        P:{p}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    className="select select-sm"
-                    value={taskFilter}
-                    onChange={(e) => setTaskFilter(e.target.value as typeof taskFilter)}
-                  >
-                    <option value="all">处理状态</option>
-                    <option value="pending">待处理</option>
-                    <option value="running">AI 处理中</option>
-                    <option value="completed">已完成</option>
-                  </select>
-                </div>
-              )}
-            </div>
+            {renderFilterBar(false)}
 
             <div className="list-scroll">
               {visibleIssues.length === 0 ? (
