@@ -39,6 +39,7 @@ import {
   formatEffortShortLabel,
   formatModeShortLabel,
   formatPhaseLabel,
+  formatStackLabel,
 } from '../../shared/formatters';
 import type {
   AgentConfig,
@@ -147,7 +148,8 @@ export function ThreadView({
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
   const [handoffAction, setHandoffAction] = useState<IssueHandoffAction | null>(null);
   const [showRawLog, setShowRawLog] = useState(false);
-  const [impactCollapsed, setImpactCollapsed] = useState(false);
+  const [impactCollapsed, setImpactCollapsed] = useState(() => task.status === 'completed');
+  const [expandedDeploys, setExpandedDeploys] = useState<Record<string, boolean>>({});
   const [diffCollapsed, setDiffCollapsed] = useState(false);
   const [expandedInitialPrompt, setExpandedInitialPrompt] = useState(false);
   const [copiedMsgIdx, setCopiedMsgIdx] = useState<number | null>(null);
@@ -177,6 +179,8 @@ export function ThreadView({
     setExpandedFile(null);
     setFileDiffText('');
     setExpandedInitialPrompt(false);
+    setImpactCollapsed(task.status === 'completed');
+    setExpandedDeploys({});
     // Immediately sync T3 Code state when opening a T3 thread
     if (task.agentKind === 't3' && task.sessionId) {
       void window.agenti.refreshTask(task.id);
@@ -778,11 +782,19 @@ export function ThreadView({
                 )}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {task.impact.releasePlan.map((step) => (
-                      <StatusPill key={step.serviceId} tone="accent">
-                        {step.order}. {step.serviceName} ({step.action})
-                      </StatusPill>
-                    ))}
+                    {task.impact.releasePlan.map((step) => {
+                      const actionLabel =
+                        step.action === 'build-and-deploy'
+                          ? '构建发布'
+                          : step.action === 'local-install'
+                            ? '本地安装'
+                            : '仅文档跳过';
+                      return (
+                        <StatusPill key={step.serviceId} tone="accent">
+                          {step.order}. {step.serviceName} · {actionLabel}
+                        </StatusPill>
+                      );
+                    })}
                   </div>
                   {task.impact.releasePlan.some((s) => s.action !== 'skip-docs-only') && !isRunning && (
                     <button
@@ -809,19 +821,50 @@ export function ThreadView({
           </div>
         )}
 
-        {/* 3. Embedded Live Deployment Cards */}
+        {/* 3. Embedded Live Deployment Cards (collapsed by default once succeeded so chat stays visible) */}
         {task.deployments.length > 0 &&
           task.deployments.slice(0, 4).map((dep) => {
             const logs = taskDeployLogs[dep.id] || [];
+            const isDefaultExpanded = dep.status === 'running' || dep.status === 'queued' || dep.status === 'failed';
+            const isExpanded =
+              dep.id in expandedDeploys ? expandedDeploys[dep.id] : isDefaultExpanded;
+            const depStatusLabel =
+              dep.status === 'success'
+                ? '已完成'
+                : dep.status === 'failed'
+                  ? '失败'
+                  : dep.status === 'running'
+                    ? '执行中'
+                    : dep.status === 'queued'
+                      ? '排队中'
+                      : '已取消';
+            const doneSteps = dep.steps.filter((s) => s.status === 'success' || s.status === 'skipped').length;
+            const depDurationMs = (() => {
+              const s = Date.parse(dep.startedAt || '');
+              const e = Date.parse(dep.finishedAt || '');
+              return Number.isFinite(s) && Number.isFinite(e) && e >= s ? e - s : undefined;
+            })();
             return (
               <div key={dep.id} className="delivery-card">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Rocket size={15} style={{ color: 'var(--accent-text)' }} />
-                    <strong>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    cursor: 'pointer',
+                  }}
+                  onClick={() =>
+                    setExpandedDeploys((prev) => ({ ...prev, [dep.id]: !isExpanded }))
+                  }
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', minWidth: 0 }}>
+                    {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    <Rocket size={14} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
+                    <strong style={{ fontSize: 13.25 }}>
                       {dep.action === 'rollback' ? '回滚' : '发布'}：{dep.serviceName}
                     </strong>
-                    <StatusPill>{dep.stack}</StatusPill>
+                    <StatusPill>{formatStackLabel(dep.stack)}</StatusPill>
                     <StatusPill
                       tone={
                         dep.status === 'success'
@@ -833,50 +876,65 @@ export function ThreadView({
                               : 'accent'
                       }
                     >
-                      {dep.status}
+                      {depStatusLabel}
                     </StatusPill>
+                    {dep.steps.length > 0 && (
+                      <span
+                        className="mono"
+                        style={{ fontSize: 11.5, color: 'var(--text-muted)' }}
+                      >
+                        {doneSteps}/{dep.steps.length} 步
+                        {depDurationMs !== undefined ? ` · ${formatDuration(depDurationMs)}` : ''}
+                      </span>
+                    )}
                   </div>
                   {(dep.backupName || dep.status === 'failed') && (
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() =>
-                        setPendingRollbackDep({ serviceId: dep.serviceId, serviceName: dep.serviceName })
-                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingRollbackDep({ serviceId: dep.serviceId, serviceName: dep.serviceName });
+                      }}
                     >
                       <RotateCcw size={12} /> 一键回滚
                     </button>
                   )}
                 </div>
 
-                {dep.steps.length > 0 && (
-                  <DeployStepper
-                    steps={dep.steps}
-                    status={dep.status}
-                    action={dep.action}
-                    startedAt={dep.startedAt}
-                    finishedAt={dep.finishedAt}
-                    compact
-                  />
-                )}
+                {isExpanded && (
+                  <>
+                    {dep.steps.length > 0 && (
+                      <DeployStepper
+                        steps={dep.steps}
+                        status={dep.status}
+                        action={dep.action}
+                        startedAt={dep.startedAt}
+                        finishedAt={dep.finishedAt}
+                        compact
+                        embedded
+                      />
+                    )}
 
-                {dep.summary && (
-                  <div style={{ fontSize: 12.5, marginTop: 8, color: 'var(--text-secondary)' }}>
-                    {dep.summary}
-                  </div>
-                )}
+                    {dep.summary && (
+                      <div style={{ fontSize: 12.25, marginTop: 8, color: 'var(--text-secondary)' }}>
+                        {dep.summary}
+                      </div>
+                    )}
 
-                {(logs.length > 0 || dep.tailLog) && (
-                  <details style={{ marginTop: 8 }}>
-                    <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--text-muted)' }}>
-                      展开构建与发布日志
-                    </summary>
-                    <pre className="log-terminal mono" style={{ marginTop: 6, maxHeight: 200 }}>
-                      {logs.length > 0
-                        ? logs.map((l) => `[${l.timestamp}] ${l.text}`).join('\n')
-                        : dep.tailLog}
-                    </pre>
-                  </details>
+                    {(logs.length > 0 || dep.tailLog) && (
+                      <details style={{ marginTop: 8 }}>
+                        <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--text-muted)' }}>
+                          查看构建与发布日志
+                        </summary>
+                        <pre className="log-terminal mono" style={{ marginTop: 6, maxHeight: 200 }}>
+                          {logs.length > 0
+                            ? logs.map((l) => `[${l.timestamp}] ${l.text}`).join('\n')
+                            : dep.tailLog}
+                        </pre>
+                      </details>
+                    )}
+                  </>
                 )}
               </div>
             );

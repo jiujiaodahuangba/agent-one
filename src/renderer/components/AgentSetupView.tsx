@@ -308,9 +308,14 @@ export function AgentSetupView({
 
           <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border-subtle)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span style={{ fontSize: 12, fontWeight: 650, color: 'var(--text-secondary)' }}>
-                主动自治引擎（A / B / C / D）
-              </span>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 650, color: 'var(--text-primary)' }}>
+                  主动自治能力
+                </span>
+                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  按需开启后台自动接单、巡检告警与记忆学习
+                </span>
+              </div>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
@@ -387,8 +392,8 @@ export function AgentSetupView({
               />
               <SettingsRow
                 icon={<Zap size={14} />}
-                title="复测打回（Reopen）自动唤醒原线程续修"
-                description="检测到已解决缺陷被测试重新激活时，自动拉取打回备注与新截图并在原线程接着修"
+                title="复测打回自动续修"
+                description="已解决缺陷被测试重新激活时，自动拉取打回备注与新截图并在原线程接着修"
                 control={
                   <ToggleSwitch
                     checked={autonomy.autoResumeOnReopen !== false}
@@ -403,15 +408,15 @@ export function AgentSetupView({
               />
               <SettingsRow
                 icon={<Rocket size={14} />}
-                title="高置信度初诊自动升档修复/转派"
-                description="只读初诊提交高置信度结论后，自动切换至目标服务 Worktree 开修或按分工转派"
+                title="初诊明确后自动修复或转派"
+                description="只读初诊定位明确后，自动切入目标服务隔离分支修复，或按分工自动转派"
                 control={
                   <ToggleSwitch
                     checked={Boolean(autonomy.autoEscalateTriage)}
                     onChange={(v) =>
                       void updateAutonomy(
                         { autoEscalateTriage: v },
-                        v ? '已开启高置信度初诊自动升档' : '已关闭初诊自动升档（需手动点击按钮）',
+                        v ? '已开启初诊明确后自动修复/转派' : '已关闭初诊自动升档（需手动点击按钮）',
                       )
                     }
                   />

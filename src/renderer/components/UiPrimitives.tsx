@@ -427,6 +427,7 @@ export function DeployStepper({
   startedAt,
   finishedAt,
   compact = false,
+  embedded = false,
 }: {
   steps: PipelineStepState[];
   status: 'queued' | 'running' | 'success' | 'failed' | 'cancelled';
@@ -434,6 +435,8 @@ export function DeployStepper({
   startedAt?: string;
   finishedAt?: string;
   compact?: boolean;
+  /** Render seamlessly inside an outer card without duplicating title/status header or outer border */
+  embedded?: boolean;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -485,25 +488,27 @@ export function DeployStepper({
             : '已取消';
 
   return (
-    <div className={`deploy-stepper-box ${compact ? 'is-compact' : ''} is-${status}`}>
-      <div className="deploy-stepper-head">
-        <div className="deploy-stepper-title-group">
-          <span className="deploy-stepper-title">
-            {status === 'running' || status === 'queued'
-              ? action === 'rollback'
-                ? '正在回滚'
-                : '正在发布'
-              : action === 'rollback'
-                ? '最近回滚进度'
-                : '最近发版进度'}
-          </span>
-          <StatusPill tone={statusTone}>{statusLabel}</StatusPill>
+    <div className={`deploy-stepper-box ${compact ? 'is-compact' : ''} ${embedded ? 'is-embedded' : ''} is-${status}`}>
+      {!embedded && (
+        <div className="deploy-stepper-head">
+          <div className="deploy-stepper-title-group">
+            <span className="deploy-stepper-title">
+              {status === 'running' || status === 'queued'
+                ? action === 'rollback'
+                  ? '正在回滚'
+                  : '正在发布'
+                : action === 'rollback'
+                  ? '最近回滚进度'
+                  : '最近发版进度'}
+            </span>
+            <StatusPill tone={statusTone}>{statusLabel}</StatusPill>
+          </div>
+          <div className="deploy-stepper-meta">
+            <span>{doneCount}/{steps.length} 步</span>
+            {totalMs !== undefined && <span>· {formatStepDuration(totalMs)}</span>}
+          </div>
         </div>
-        <div className="deploy-stepper-meta">
-          <span>{doneCount}/{steps.length} 步</span>
-          {totalMs !== undefined && <span>· {formatStepDuration(totalMs)}</span>}
-        </div>
-      </div>
+      )}
 
       <div className="deploy-stepper-progress" aria-hidden="true">
         <div
