@@ -1,5 +1,133 @@
-import React, { useEffect } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
+
+export type NoticeTone = 'info' | 'success' | 'warn' | 'error';
+
+export interface FloatingNoticeItem {
+  id: string;
+  tone: NoticeTone;
+  text: string;
+  durationMs: number;
+}
+
+type NoticeListener = (items: FloatingNoticeItem[]) => void;
+
+let floatingNotices: FloatingNoticeItem[] = [];
+const noticeListeners = new Set<NoticeListener>();
+const noticeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function emitFloatingNotices() {
+  const snapshot = [...floatingNotices];
+  for (const listener of noticeListeners) listener(snapshot);
+}
+
+export function dismissFloatingNotice(id: string) {
+  const timer = noticeTimers.get(id);
+  if (timer) {
+    clearTimeout(timer);
+    noticeTimers.delete(id);
+  }
+  const next = floatingNotices.filter((item) => item.id !== id);
+  if (next.length !== floatingNotices.length) {
+    floatingNotices = next;
+    emitFloatingNotices();
+  }
+}
+
+function scheduleDismiss(id: string, durationMs: number) {
+  const existing = noticeTimers.get(id);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    noticeTimers.delete(id);
+    dismissFloatingNotice(id);
+  }, durationMs);
+  noticeTimers.set(id, timer);
+}
+
+export function pauseFloatingNotice(id: string) {
+  const timer = noticeTimers.get(id);
+  if (timer) {
+    clearTimeout(timer);
+    noticeTimers.delete(id);
+  }
+}
+
+export function resumeFloatingNotice(id: string, durationMs = 2400) {
+  if (floatingNotices.some((n) => n.id === id)) {
+    scheduleDismiss(id, durationMs);
+  }
+}
+
+export function pushFloatingNotice(tone: NoticeTone, text: string, durationMs?: number) {
+  const cleanText = (text || '').trim();
+  if (!cleanText) return;
+
+  const ttl =
+    durationMs ??
+    (tone === 'error' ? 6500 : tone === 'warn' ? 5000 : tone === 'info' ? 3200 : 3400);
+
+  // Deduplicate identical active message by refreshing its timer
+  const existing = floatingNotices.find((n) => n.tone === tone && n.text === cleanText);
+  if (existing) {
+    scheduleDismiss(existing.id, ttl);
+    return;
+  }
+
+  const id = `notice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  floatingNotices = [...floatingNotices.slice(-2), { id, tone, text: cleanText, durationMs: ttl }];
+  emitFloatingNotices();
+  scheduleDismiss(id, ttl);
+}
+
+function NoticeIcon({ tone }: { tone: NoticeTone }) {
+  if (tone === 'success') return <CheckCircle2 size={15} className="floating-notice-icon" />;
+  if (tone === 'warn') return <AlertTriangle size={15} className="floating-notice-icon" />;
+  if (tone === 'error') return <XCircle size={15} className="floating-notice-icon" />;
+  return <Info size={15} className="floating-notice-icon" />;
+}
+
+/**
+ * Global floating Soft Glass toast stack anchored below the window topbar.
+ * Causes zero layout shift and never squeezes page content.
+ */
+export function FloatingNoticeHost() {
+  const [items, setItems] = useState<FloatingNoticeItem[]>(floatingNotices);
+
+  useEffect(() => {
+    noticeListeners.add(setItems);
+    return () => {
+      noticeListeners.delete(setItems);
+    };
+  }, []);
+
+  if (items.length === 0) return null;
+
+  return (
+    <div className="floating-notice-host" aria-live="polite" aria-atomic="false">
+      {items.map((item) => (
+        <div
+          key={item.id}
+          role="status"
+          className={`floating-notice-item ${item.tone}`}
+          onMouseEnter={() => pauseFloatingNotice(item.id)}
+          onMouseLeave={() => resumeFloatingNotice(item.id, 2200)}
+        >
+          <NoticeIcon tone={item.tone} />
+          <span className="floating-notice-text">{item.text}</span>
+          <button
+            type="button"
+            className="floating-notice-close"
+            onClick={() => dismissFloatingNotice(item.id)}
+            title="关闭提示"
+            aria-label="关闭提示"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function ToggleSwitch({
   checked,
@@ -44,22 +172,41 @@ export function StatusPill({
   );
 }
 
+/**
+ * Dismissible action feedback notices automatically render via FloatingNoticeHost
+ * (zero layout shift). Persistent contextual warnings without onDismiss stay inline
+ * in a compact slim bar.
+ */
 export function NoticeBanner({
   tone = 'info',
   text,
   onDismiss,
+  inline = false,
 }: {
-  tone?: 'info' | 'success' | 'warn' | 'error';
+  tone?: NoticeTone;
   text: string;
   onDismiss?: () => void;
+  inline?: boolean;
 }) {
-  if (!text) return null;
+  const useFloating = Boolean(onDismiss) && !inline;
+
+  useEffect(() => {
+    if (!useFloating || !text) return;
+    pushFloatingNotice(tone, text);
+    onDismiss?.();
+  }, [useFloating, tone, text]);
+
+  if (!text || useFloating) return null;
+
   return (
     <div className={`notice-banner ${tone}`}>
-      <span>{text}</span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+        <NoticeIcon tone={tone} />
+        <span style={{ minWidth: 0, wordBreak: 'break-word' }}>{text}</span>
+      </div>
       {onDismiss && (
         <button type="button" className="btn btn-ghost btn-icon" onClick={onDismiss} title="关闭">
-          <X size={14} />
+          <X size={13} />
         </button>
       )}
     </div>
@@ -181,12 +328,12 @@ export function ConfirmDialog({
       onClose={onCancel}
       footer={
         <>
-          <button type="button" className="btn" onClick={onCancel}>
+          <button type="button" className="btn btn-sm" onClick={onCancel}>
             {cancelLabel}
           </button>
           <button
             type="button"
-            className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
+            className={`btn btn-sm ${danger ? 'btn-danger' : 'btn-primary'}`}
             onClick={onConfirm}
           >
             {confirmLabel}
@@ -195,8 +342,11 @@ export function ConfirmDialog({
       }
     >
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: 13, lineHeight: 1.6 }}>
-        {danger && <AlertTriangle size={18} style={{ color: 'var(--danger)', flexShrink: 0, marginTop: 2 }} />}
-        <div style={{ color: 'var(--text-secondary)' }}>{description}</div>
+        <AlertTriangle
+          size={18}
+          style={{ color: danger ? 'var(--danger)' : 'var(--warn)', flexShrink: 0, marginTop: 2 }}
+        />
+        <span style={{ color: 'var(--text-secondary)' }}>{description}</span>
       </div>
     </ModalShell>
   );

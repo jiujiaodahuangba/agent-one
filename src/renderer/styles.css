@@ -1325,17 +1325,18 @@ textarea {
   border-color: rgba(129, 140, 248, 0.26);
 }
 
-/* Frosted Alert Callout Banners */
+/* Compact Inline Callout Banners (for persistent contextual state only) */
 .notice-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 9px 13px;
-  border-radius: var(--radius-md);
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  font-size: 12.25px;
-  margin-bottom: 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  margin-bottom: 8px;
   backdrop-filter: blur(10px);
 }
 .notice-banner.info {
@@ -2159,6 +2160,109 @@ textarea {
 .advanced-embed-frame .view-header {
   min-height: 46px;
   padding: 8px 16px;
+}
+
+/* ============================================================================
+   Floating Soft Glass Notice Host (Zero Layout Shift HUD Toasts)
+   ============================================================================ */
+.floating-notice-host {
+  position: fixed;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1400;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  max-width: min(560px, calc(100vw - 48px));
+}
+
+@keyframes agenti-notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.floating-notice-item {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  padding: 9px 12px 9px 13px;
+  border-radius: 13px;
+  background: var(--glass-card-strong);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-lg), var(--glass-highlight);
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.45;
+  color: var(--text-primary);
+  animation: agenti-notice-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-theme='dark'] .floating-notice-item {
+  border-color: var(--border-strong);
+}
+.floating-notice-item.success {
+  border-color: var(--success-border);
+}
+.floating-notice-item.success .floating-notice-icon {
+  color: var(--success-solid);
+}
+.floating-notice-item.info {
+  border-color: var(--info-border);
+}
+.floating-notice-item.info .floating-notice-icon {
+  color: var(--info);
+}
+.floating-notice-item.warn {
+  border-color: var(--warn-border);
+}
+.floating-notice-item.warn .floating-notice-icon {
+  color: var(--warn);
+}
+.floating-notice-item.error {
+  border-color: var(--danger-border);
+}
+.floating-notice-item.error .floating-notice-icon {
+  color: var(--danger-solid);
+}
+
+.floating-notice-icon {
+  flex-shrink: 0;
+}
+
+.floating-notice-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.floating-notice-close {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.floating-notice-close:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
 }
 
 /* ============================================================================

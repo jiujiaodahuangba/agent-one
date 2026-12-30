@@ -27,7 +27,7 @@ import { AgentHomeView } from './components/AgentHomeView';
 import { AgentSetupView } from './components/AgentSetupView';
 import { InboxView } from './components/InboxView';
 import { ThreadView } from './components/ThreadView';
-import { ConfirmDialog } from './components/UiPrimitives';
+import { ConfirmDialog, FloatingNoticeHost, pushFloatingNotice } from './components/UiPrimitives';
 
 type NavTab = 'home' | 'inbox' | 'setup' | 'thread';
 
@@ -170,7 +170,7 @@ export function App() {
         : tier === 'auto'
           ? 'full-auto'
           : 'approve-before-release';
-    await handleSaveConfig({
+    const ok = await handleSaveConfig({
       ...snapshot.config,
       policy: {
         ...snapshot.config.policy,
@@ -178,6 +178,16 @@ export function App() {
         defaultAutonomyLevel: nextAutonomy,
       },
     });
+    if (ok) {
+      pushFloatingNotice(
+        'success',
+        tier === 'readonly'
+          ? '已切换为「只读研判」模式'
+          : tier === 'auto'
+            ? '已切换为「全自动闭环」模式'
+            : '已切换为「发版前问我」模式',
+      );
+    }
   };
 
   const openIssuesCount = useMemo(() => {
@@ -263,7 +273,14 @@ export function App() {
             type="button"
             className="topbar-icon-btn no-drag"
             title="立即同步全部缺陷来源"
-            onClick={() => void window.agenti.checkNow()}
+            onClick={async () => {
+              const res = await window.agenti.checkNow();
+              if (res?.ok) {
+                pushFloatingNotice('success', `同步完成：当前 ${res.issueCount ?? 0} 条缺陷，变化 ${res.changes ?? 0} 条`);
+              } else if (res?.error) {
+                pushFloatingNotice('error', res.error);
+              }
+            }}
           >
             <RefreshCw size={14} className={snapshot.status.checking ? 'spin' : ''} />
           </button>
@@ -577,6 +594,8 @@ export function App() {
           )}
         </main>
       </div>
+
+      <FloatingNoticeHost />
 
       {confirmClearTasks && (
         <ConfirmDialog
