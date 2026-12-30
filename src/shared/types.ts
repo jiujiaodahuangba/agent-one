@@ -864,6 +864,17 @@ export interface McpClientRegistrationStatus {
   note?: string;
 }
 
+export interface ConfigTransferSummary {
+  sources: number;
+  agents: number;
+  servers: number;
+  services: number;
+  rules: number;
+  environments: number;
+  templates: number;
+  includeSecrets: boolean;
+}
+
 export interface LegacyMigrationSummary {
   importedSources: number;
   importedAgents: number;
@@ -1136,6 +1147,21 @@ export interface AgentiApi {
   getResolvedTheme: () => Promise<ResolvedTheme>;
   onThemeChanged: (cb: (theme: ResolvedTheme) => void) => () => void;
   saveConfig: (config: AppConfig) => Promise<{ ok: boolean; config: AppConfig; error?: string }>;
+  exportConfig: (options?: { includeSecrets?: boolean }) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    summary?: ConfigTransferSummary;
+    error?: string;
+  }>;
+  importConfig: () => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    summary?: ConfigTransferSummary;
+    config?: AppConfig;
+    error?: string;
+  }>;
   importLegacyConfigs: () => Promise<{ ok: boolean; summary?: LegacyMigrationSummary; error?: string }>;
   testSource: (source: IssueSourceConfig) => Promise<{ ok: boolean; message: string; count?: number }>;
   getSourceUsers: (params: {

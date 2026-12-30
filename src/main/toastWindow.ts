@@ -75,14 +75,9 @@ export class ToastManager {
 
   show(payload: ToastPayload): void {
     this.pendingPayload = payload;
-    const width = 440;
-    let height = 272;
-    if (payload.kind === 'approval' || payload.kind === 'service_alert') {
-      height = 316;
-    } else if (payload.kind === 'issue') {
-      const count = Math.min(Math.max(payload.events.length, 1), 3);
-      height = Math.min(480, 152 + count * 100);
-    }
+    // Unified fixed dimensions across all desktop toast kinds (card inner area: 384 x 232)
+    const width = 408;
+    const height = 256;
 
     this.countdown.cancel();
 

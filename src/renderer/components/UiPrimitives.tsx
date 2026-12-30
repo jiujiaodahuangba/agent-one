@@ -81,10 +81,19 @@ export function pushFloatingNotice(tone: NoticeTone, text: string, durationMs?: 
 }
 
 function NoticeIcon({ tone }: { tone: NoticeTone }) {
-  if (tone === 'success') return <CheckCircle2 size={15} className="floating-notice-icon" />;
-  if (tone === 'warn') return <AlertTriangle size={15} className="floating-notice-icon" />;
-  if (tone === 'error') return <XCircle size={15} className="floating-notice-icon" />;
-  return <Info size={15} className="floating-notice-icon" />;
+  return (
+    <span className={`floating-notice-icon-wrap is-${tone}`}>
+      {tone === 'success' ? (
+        <CheckCircle2 size={14} />
+      ) : tone === 'warn' ? (
+        <AlertTriangle size={14} />
+      ) : tone === 'error' ? (
+        <XCircle size={14} />
+      ) : (
+        <Info size={14} />
+      )}
+    </span>
+  );
 }
 
 /**

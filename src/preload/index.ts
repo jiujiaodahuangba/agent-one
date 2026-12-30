@@ -18,6 +18,8 @@ const api: AgentiApi = {
     return () => ipcRenderer.removeListener('agenti:themeUpdated', h);
   },
   saveConfig: (config) => ipcRenderer.invoke('agenti:saveConfig', config),
+  exportConfig: (options) => ipcRenderer.invoke('agenti:exportConfig', options),
+  importConfig: () => ipcRenderer.invoke('agenti:importConfig'),
   importLegacyConfigs: () => ipcRenderer.invoke('agenti:importLegacyConfigs'),
   testSource: (source) => ipcRenderer.invoke('agenti:testSource', source),
   getSourceUsers: (params) => ipcRenderer.invoke('agenti:getSourceUsers', params),

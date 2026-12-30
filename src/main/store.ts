@@ -12,6 +12,7 @@ import type {
   AgentConfig,
   AppConfig,
   ApprovalRecord,
+  ConfigTransferSummary,
   DeliveryTask,
   IssueItem,
   IssueSourceConfig,
@@ -382,6 +383,168 @@ export class AppStore {
     this.data.config = merged;
     this.persist();
     return this.data.config;
+  }
+
+  exportConfigBundle(includeSecrets = true): {
+    bundle: {
+      app: 'Agenti';
+      version: 1;
+      exportedAt: string;
+      includeSecrets: boolean;
+      config: AppConfig;
+    };
+    summary: ConfigTransferSummary;
+  } {
+    const cfg: AppConfig = JSON.parse(JSON.stringify(this.data.config));
+    if (!includeSecrets) {
+      cfg.sources = cfg.sources.map((s) => {
+        const next = { ...s };
+        for (const k of SECRET_SOURCE_FIELDS) {
+          if (k in next) delete next[k];
+        }
+        return next;
+      });
+      cfg.servers = cfg.servers.map((s) => ({
+        ...s,
+        password: undefined,
+        privateKeyPassphrase: undefined,
+      }));
+      cfg.environments = cfg.environments.map((p) => ({
+        ...p,
+        databases: (p.databases || []).map((db) => ({
+          ...db,
+          password: '',
+          connectionUrl: '',
+        })),
+        envVars: (p.envVars || []).map((v) => ({
+          ...v,
+          value: v.secret ? '' : v.value,
+        })),
+      }));
+    }
+    const summary: ConfigTransferSummary = {
+      sources: cfg.sources.length,
+      agents: cfg.agents.length,
+      servers: cfg.servers.length,
+      services: cfg.services.length,
+      rules: cfg.rules.length,
+      environments: cfg.environments.length,
+      templates: cfg.dispatch.promptTemplates.length,
+      includeSecrets,
+    };
+    return {
+      bundle: {
+        app: 'Agenti',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        includeSecrets,
+        config: cfg,
+      },
+      summary,
+    };
+  }
+
+  importConfigBundle(rawInput: unknown): {
+    ok: boolean;
+    config?: AppConfig;
+    summary?: ConfigTransferSummary;
+    error?: string;
+  } {
+    if (!rawInput || typeof rawInput !== 'object') {
+      return { ok: false, error: '配置文件格式无效（不是合法 JSON 对象）' };
+    }
+    const obj = rawInput as Record<string, unknown>;
+    const hasBundleWrapper =
+      obj.config && typeof obj.config === 'object' && !Array.isArray(obj.config);
+    const rawConfig = (hasBundleWrapper ? obj.config : obj) as Record<string, unknown>;
+    const validKeys = [
+      'sources',
+      'agents',
+      'servers',
+      'services',
+      'rules',
+      'environments',
+      'policy',
+      'app',
+      'dispatch',
+      'toast',
+      'monitor',
+      'webhook',
+      'mcp',
+      'agentMemory',
+    ];
+    if (!validKeys.some((k) => k in rawConfig)) {
+      return { ok: false, error: '未识别到有效的 Agenti 配置字段' };
+    }
+
+    const includeSecrets = hasBundleWrapper ? obj.includeSecrets !== false : true;
+    const candidate: AppConfig = this.mergeConfig(rawConfig);
+
+    // If exported without secrets, keep existing credentials for matching IDs so users don't lose logins
+    if (!includeSecrets) {
+      const prevSources = new Map(this.data.config.sources.map((s) => [s.id, s]));
+      candidate.sources = candidate.sources.map((s) => {
+        const old = prevSources.get(s.id);
+        if (!old) return s;
+        const merged = { ...s };
+        for (const k of SECRET_SOURCE_FIELDS) {
+          if (!merged[k] && old[k]) merged[k] = old[k];
+        }
+        return merged;
+      });
+      const prevServers = new Map(this.data.config.servers.map((s) => [s.id, s]));
+      candidate.servers = candidate.servers.map((s) => {
+        const old = prevServers.get(s.id);
+        if (!old) return s;
+        return {
+          ...s,
+          password: s.password || old.password,
+          privateKeyPassphrase: s.privateKeyPassphrase || old.privateKeyPassphrase,
+        };
+      });
+      const prevEnvs = new Map(this.data.config.environments.map((p) => [p.id, p]));
+      candidate.environments = candidate.environments.map((p) => {
+        const old = prevEnvs.get(p.id);
+        if (!old) return p;
+        const oldDbs = new Map((old.databases || []).map((d) => [d.id, d]));
+        const oldVars = new Map((old.envVars || []).map((v) => [v.key, v]));
+        return {
+          ...p,
+          databases: (p.databases || []).map((db) => {
+            const oldDb = oldDbs.get(db.id);
+            if (!oldDb) return db;
+            return {
+              ...db,
+              password: db.password || oldDb.password,
+              connectionUrl: db.connectionUrl || oldDb.connectionUrl,
+            };
+          }),
+          envVars: (p.envVars || []).map((v) => {
+            const oldVar = oldVars.get(v.key);
+            if (!oldVar || !v.secret || v.value) return v;
+            return { ...v, value: oldVar.value };
+          }),
+        };
+      });
+    }
+
+    const saved = this.saveConfig(candidate);
+    const summary: ConfigTransferSummary = {
+      sources: saved.sources.length,
+      agents: saved.agents.length,
+      servers: saved.servers.length,
+      services: saved.services.length,
+      rules: saved.rules.length,
+      environments: saved.environments.length,
+      templates: saved.dispatch.promptTemplates.length,
+      includeSecrets,
+    };
+    this.addLog(
+      'info',
+      'system',
+      `已导入配置：来源 ${summary.sources} · 服务 ${summary.services} · 服务器 ${summary.servers} · 路由 ${summary.rules} · 执行器 ${summary.agents}`,
+    );
+    return { ok: true, config: saved, summary };
   }
 
   importFromLegacyApps(): { ok: boolean; summary?: LegacyMigrationSummary; error?: string } {

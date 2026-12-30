@@ -1,7 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Download, FolderOpen, Save, Settings, Trash2, Webhook } from 'lucide-react';
+import { Bell, Download, FileJson, FolderOpen, Save, Settings, Trash2, Upload, Webhook } from 'lucide-react';
 import type { AgentiSnapshot, AppConfig, ThemeMode } from '../../shared/types';
-import { NoticeBanner, SettingsList, SettingsRow, StatusPill, ToggleSwitch } from './UiPrimitives';
+import {
+  ConfirmDialog,
+  NoticeBanner,
+  pushFloatingNotice,
+  SettingsList,
+  SettingsRow,
+  StatusPill,
+  ToggleSwitch,
+} from './UiPrimitives';
 
 export function SettingsView({
   snapshot,
@@ -13,7 +21,9 @@ export function SettingsView({
   const [draft, setDraft] = useState<AppConfig>(snapshot.config);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [transferBusy, setTransferBusy] = useState<'' | 'export' | 'import'>('');
+  const [includeSecretsOnExport, setIncludeSecretsOnExport] = useState(true);
+  const [confirmImportOpen, setConfirmImportOpen] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -38,25 +48,44 @@ export function SettingsView({
     }
   };
 
-  const handleImportLegacy = async () => {
-    setImporting(true);
-    setNotice(null);
+  const handleExportConfig = async () => {
+    setTransferBusy('export');
     try {
-      const res = await window.agenti.importLegacyConfigs();
+      const res = await window.agenti.exportConfig({ includeSecrets: includeSecretsOnExport });
+      if (res.canceled) return;
       if (!res.ok || !res.summary) {
-        setNotice({ tone: 'warn', text: res.error || '未发现可迁移配置' });
+        pushFloatingNotice('error', res.error || '导出配置失败');
         return;
       }
       const s = res.summary;
-      setNotice({
-        tone: s.warnings.length > 0 ? 'warn' : 'success',
-        text: `迁移完成：来源 ${s.importedSources}、服务器 ${s.importedServers}、服务 ${s.importedServices}、路由 ${s.importedRules}、分工 ${s.importedRoleEntries}、环境 ${s.importedEnvironments}${
-          s.warnings.length > 0 ? `（提醒：${s.warnings.join('；')}）` : ''
-        }`,
-      });
-      setDirty(false);
+      pushFloatingNotice(
+        'success',
+        `配置已导出（来源 ${s.sources} · 服务 ${s.services} · 服务器 ${s.servers} · 规则 ${s.rules}${s.includeSecrets ? '，含凭据' : '，不含凭据'}）`,
+      );
     } finally {
-      setImporting(false);
+      setTransferBusy('');
+    }
+  };
+
+  const handleImportConfig = async () => {
+    setConfirmImportOpen(false);
+    setTransferBusy('import');
+    try {
+      const res = await window.agenti.importConfig();
+      if (res.canceled) return;
+      if (!res.ok || !res.summary) {
+        pushFloatingNotice('error', res.error || '导入配置失败');
+        return;
+      }
+      const s = res.summary;
+      setDirty(false);
+      if (res.config) setDraft(res.config);
+      pushFloatingNotice(
+        'success',
+        `配置已导入：来源 ${s.sources} · 服务 ${s.services} · 服务器 ${s.servers} · 规则 ${s.rules} · 执行器 ${s.agents}`,
+      );
+    } finally {
+      setTransferBusy('');
     }
   };
 
@@ -239,14 +268,6 @@ export function SettingsView({
               </h3>
               <p className="card-desc">控制新增缺陷、状态流转、人工审批与任务结束的桌面弹窗行为</p>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-              <button type="button" className="btn btn-sm" onClick={() => void window.agenti.testToast('approval')}>
-                测试审批浮窗
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => void window.agenti.testToast('task')}>
-                测试完成浮窗
-              </button>
-            </div>
           </div>
 
           <div className="settings-inline-bar">
@@ -360,23 +381,56 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* Single Unified Legacy Migrator Entrypoint */}
+        {/* One-click Config Export & Import */}
         <div className="card">
-          <div className="card-header" style={{ marginBottom: 0 }}>
-            <div>
-              <h3 className="card-title">一键导入旧配置（BugPilot + Deploy）</h3>
+          <div className="card-header" style={{ marginBottom: 0, alignItems: 'center', gap: 14 }}>
+            <div style={{ minWidth: 0 }}>
+              <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <FileJson size={15} style={{ color: 'var(--accent-text)' }} />
+                配置备份与迁移（JSON）
+              </h3>
               <p className="card-desc">
-                自动读取本机已有 BugPilot 与 Deploy 配置，无损合并缺陷来源、团队分工表、SSH 服务器与服务资产，并按仓库路径自动绑定路由规则（不修改旧软件数据）。
+                一键导出或导入全部来源、SSH 服务器、服务资产、路由规则、AI 执行器、模板与 Agent 记忆；导入后自动使用系统钥匙串重新加密存储。
               </p>
             </div>
-            <button
-              type="button"
-              className="btn"
-              disabled={importing}
-              onClick={() => void handleImportLegacy()}
-            >
-              <Download size={14} /> {importing ? '正在迁移...' : '一键导入旧配置'}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, flexWrap: 'wrap' }}>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12,
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  marginRight: 2,
+                }}
+                title="关闭后导出文件将清空密码/Token；重新导回本机时会保留同 ID 已有凭据"
+              >
+                <input
+                  type="checkbox"
+                  checked={includeSecretsOnExport}
+                  onChange={(e) => setIncludeSecretsOnExport(e.target.checked)}
+                />
+                含凭据
+              </label>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={transferBusy !== ''}
+                onClick={() => void handleExportConfig()}
+              >
+                <Download size={13} /> {transferBusy === 'export' ? '导出中...' : '一键导出'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={transferBusy !== ''}
+                onClick={() => setConfirmImportOpen(true)}
+              >
+                <Upload size={13} /> {transferBusy === 'import' ? '导入中...' : '一键导入'}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -415,6 +469,16 @@ export function SettingsView({
           </div>
         </div>
       </div>
+
+      {confirmImportOpen && (
+        <ConfirmDialog
+          title="导入 Agenti 配置"
+          description="将从所选 JSON 文件导入配置并覆盖当前设置（若导出时未勾选「含凭据」，同 ID 的已有密码与 Token 会被保留）。建议先点击「一键导出」留存备份，是否继续选择文件？"
+          confirmLabel="选择配置文件"
+          onCancel={() => setConfirmImportOpen(false)}
+          onConfirm={() => void handleImportConfig()}
+        />
+      )}
     </div>
   );
 }

@@ -369,6 +369,62 @@ function registerIpcHandlers(): void {
     orchestrator?.emitState();
     return { ok: true, config: saved };
   });
+  ipcMain.handle('agenti:exportConfig', async (e, options?: { includeSecrets?: boolean }) => {
+    assertTrustedSender(e);
+    if (!store) return { ok: false, error: 'Store unavailable' };
+    try {
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const res = await dialog.showSaveDialog(mainWindow || BrowserWindow.getFocusedWindow()!, {
+        title: '导出 Agenti 配置',
+        defaultPath: `agenti-config-${dateStr}.json`,
+        filters: [{ name: 'Agenti 配置 (JSON)', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePath) {
+        return { ok: true, canceled: true };
+      }
+      const includeSecrets = options?.includeSecrets !== false;
+      const { bundle, summary } = store.exportConfigBundle(includeSecrets);
+      fs.writeFileSync(res.filePath, JSON.stringify(bundle, null, 2), 'utf8');
+      store.addLog('info', 'system', `已导出配置到 ${res.filePath}`);
+      return { ok: true, filePath: res.filePath, summary };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message || '导出配置失败' };
+    }
+  });
+  ipcMain.handle('agenti:importConfig', async (e) => {
+    assertTrustedSender(e);
+    if (!store) return { ok: false, error: 'Store unavailable' };
+    try {
+      const res = await dialog.showOpenDialog(mainWindow || BrowserWindow.getFocusedWindow()!, {
+        title: '导入 Agenti 配置',
+        properties: ['openFile'],
+        filters: [{ name: 'Agenti 配置 (JSON)', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePaths[0]) {
+        return { ok: true, canceled: true };
+      }
+      const rawText = fs.readFileSync(res.filePaths[0], 'utf8');
+      const parsed = JSON.parse(rawText) as unknown;
+      const imported = store.importConfigBundle(parsed);
+      if (!imported.ok || !imported.config) {
+        return imported;
+      }
+      if (process.platform === 'win32' || process.platform === 'darwin') {
+        try {
+          app.setLoginItemSettings({ openAtLogin: Boolean(imported.config.app.openAtLogin) });
+        } catch {
+          // ignore in unsigned dev builds
+        }
+      }
+      await orchestrator?.syncRuntimeServicesWithConfig();
+      broadcastTheme(true);
+      updateTrayMenu();
+      orchestrator?.emitState();
+      return { ok: true, filePath: res.filePaths[0], summary: imported.summary, config: imported.config };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message || '导入配置失败（请确认 JSON 文件有效）' };
+    }
+  });
   ipcMain.handle('agenti:importLegacyConfigs', () => {
     if (!store) return { ok: false, error: 'Store unavailable' };
     const res = store.importFromLegacyApps();
