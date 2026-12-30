@@ -2138,10 +2138,27 @@ textarea {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   overflow: hidden;
-  height: 620px;
   display: flex;
   flex-direction: column;
   background: var(--glass-sidebar);
+}
+.advanced-embed-frame.is-split {
+  height: 620px;
+}
+.advanced-embed-frame.is-flow {
+  height: auto;
+}
+.advanced-embed-frame.is-flow > div {
+  height: auto !important;
+  overflow: visible !important;
+}
+.advanced-embed-frame.is-flow .view-scroll {
+  overflow: visible;
+  padding: 16px 18px 22px;
+}
+.advanced-embed-frame .view-header {
+  min-height: 46px;
+  padding: 8px 16px;
 }
 
 /* ============================================================================

@@ -537,7 +537,7 @@ export function AgentSetupView({
                 ))}
               </div>
 
-              <div className="advanced-embed-frame">
+              <div className={`advanced-embed-frame ${advancedTab === 'release' ? 'is-split' : 'is-flow'}`}>
                 {advancedTab === 'release' && (
                   <ReleaseConsoleView
                     snapshot={snapshot}

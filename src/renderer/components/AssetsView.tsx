@@ -517,24 +517,41 @@ export function AssetsView({
         {/* TAB 1: SERVICES */}
         {tab === 'services' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="card" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => addService('maven')}>
-                <Plus size={13} /> 新增 Java/Maven
-              </button>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => addService('frontend')}>
-                <Plus size={13} /> 新增前端 Vue/React
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => addService('node')}>
-                <Plus size={13} /> 新增 Node 服务
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => addService('custom')}>
-                <Plus size={13} /> 新增自定义服务
-              </button>
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 15px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginRight: 2 }}>
+                  新增服务
+                </span>
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => addService('maven')}>
+                  <Plus size={13} /> Java / Maven
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => addService('frontend')}>
+                  <Plus size={13} /> 前端 Vue / React
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => addService('node')}>
+                  <Plus size={13} /> Node 服务
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => addService('custom')}>
+                  <Plus size={13} /> 自定义服务
+                </button>
+              </div>
 
-              <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  paddingTop: 10,
+                  borderTop: '1px solid var(--border-subtle)',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  同步 start.sh
+                </span>
                 <select
                   className="select select-sm"
-                  style={{ width: 150 }}
+                  style={{ flex: '1 1 160px', minWidth: 150 }}
                   value={syncServerId}
                   onChange={(e) => setSyncServerId(e.target.value)}
                 >
@@ -547,20 +564,20 @@ export function AssetsView({
                 </select>
                 <input
                   className="input input-sm"
-                  style={{ width: 130 }}
+                  style={{ flex: '1 1 140px', minWidth: 120 }}
                   placeholder="Docker 容器名"
                   value={syncContainer}
                   onChange={(e) => setSyncContainer(e.target.value)}
                 />
                 <input
                   className="input input-sm"
-                  style={{ width: 170 }}
+                  style={{ flex: '1.3 1 180px', minWidth: 160 }}
                   placeholder="/data/webapps/start.sh"
                   value={syncStartShPath}
                   onChange={(e) => setSyncStartShPath(e.target.value)}
                 />
-                <button type="button" className="btn btn-sm" onClick={() => void handleSyncStartSh()}>
-                  <Download size={13} /> 同步 start.sh
+                <button type="button" className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void handleSyncStartSh()}>
+                  <Download size={13} /> 立即同步
                 </button>
               </div>
             </div>
@@ -594,50 +611,50 @@ export function AssetsView({
                     style={{ marginBottom: expanded ? 12 : 0, cursor: 'pointer' }}
                     onClick={() => toggleCardExpanded(svc.id, draft.services.length)}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-                      {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                      <div onClick={(e) => e.stopPropagation()}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                      {expanded ? <ChevronDown size={15} style={{ flexShrink: 0 }} /> : <ChevronRight size={15} style={{ flexShrink: 0 }} />}
+                      <div onClick={(e) => e.stopPropagation()} style={{ flexShrink: 0 }}>
                         <ToggleSwitch
                           checked={svc.enabled}
                           onChange={(v) => updateSvc({ enabled: v })}
                         />
                       </div>
-                      <StatusPill tone="accent">{formatStackLabel(svc.stack)}</StatusPill>
-                      <strong>{svc.name}</strong>
-                      {svc.displayName && (
-                        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                          ({svc.displayName})
-                        </span>
-                      )}
-                      {svc.libraryOnly ? (
-                        <StatusPill tone="purple">纯构建依赖库</StatusPill>
-                      ) : (
-                        <>
-                          {boundServer && (
-                            <StatusPill>{boundServer.name}</StatusPill>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                          <StatusPill tone="accent">{formatStackLabel(svc.stack)}</StatusPill>
+                          <strong style={{ fontSize: 13.5 }}>{svc.name}</strong>
+                          {svc.displayName && svc.displayName !== svc.name && (
+                            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                              ({svc.displayName})
+                            </span>
                           )}
-                          {summaryPort ? <StatusPill>:{summaryPort}</StatusPill> : null}
-                        </>
-                      )}
-                      {svc.build.repoPath ? (
-                        <span
-                          className="mono"
-                          style={{
-                            fontSize: 11.5,
-                            color: 'var(--text-muted)',
-                            maxWidth: 320,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                          title={svc.build.repoPath}
-                        >
-                          {svc.build.repoPath}
-                          {svc.build.subModule ? ` (${svc.build.subModule})` : ''}
-                        </span>
-                      ) : (
-                        <StatusPill tone="warn">未绑本地仓库</StatusPill>
-                      )}
+                          {svc.libraryOnly ? (
+                            <StatusPill tone="purple">纯构建依赖库</StatusPill>
+                          ) : (
+                            <>
+                              {boundServer && <StatusPill>{boundServer.name}</StatusPill>}
+                              {summaryPort ? <StatusPill>:{summaryPort}</StatusPill> : null}
+                            </>
+                          )}
+                          {!svc.build.repoPath && <StatusPill tone="warn">未绑本地仓库</StatusPill>}
+                        </div>
+                        {svc.build.repoPath && (
+                          <div
+                            className="mono"
+                            style={{
+                              fontSize: 11.5,
+                              color: 'var(--text-muted)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={svc.build.repoPath}
+                          >
+                            {svc.build.repoPath}
+                            {svc.build.subModule ? ` (${svc.build.subModule})` : ''}
+                          </div>
+                        )}
+                      </div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
                       <button

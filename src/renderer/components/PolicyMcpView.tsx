@@ -159,7 +159,7 @@ export function PolicyMcpView({
                 所有 MCP 写操作（Git 推送、发版、回滚、缺陷流转）均受此策略网关硬校验保护；关闭总开关时所有规则立即降级为人工审批。
               </p>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0, whiteSpace: 'nowrap' }}>
               <span style={{ fontWeight: 650, fontSize: 13 }}>
                 {draft.policy.allowAutonomousExecution ? '允许自主闭环执行' : '已锁定（全人工审批）'}
               </span>
@@ -217,9 +217,9 @@ export function PolicyMcpView({
             </div>
           </div>
 
-          <div className="grid-3" style={{ marginTop: 10 }}>
+          <div className="grid-3" style={{ marginTop: 12, alignItems: 'end' }}>
             <div className="field">
-              <label className="field-label">单任务最大自动发版失败重试次数</label>
+              <label className="field-label">单任务最大发版失败重试次数</label>
               <input
                 className="input input-sm"
                 type="number"
@@ -234,7 +234,7 @@ export function PolicyMcpView({
               />
             </div>
             <div className="field">
-              <label className="field-label">本地 MCP Server 首选端口（0 为每次随机安全端口）</label>
+              <label className="field-label">本地 MCP 端口（0 为随机安全端口）</label>
               <input
                 className="input input-sm"
                 type="number"
@@ -248,9 +248,23 @@ export function PolicyMcpView({
                 }}
               />
             </div>
-            <div className="field" style={{ justifyContent: 'flex-end' }}>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', borderRadius: 7, background: 'var(--bg-surface-2)' }}>
-                <span style={{ fontSize: 12.5 }}>启用内置本地 MCP Server</span>
+            <div className="field">
+              <label className="field-label" style={{ visibility: 'hidden' }}>MCP 开关</label>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  height: 29,
+                  padding: '0 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-surface-2)',
+                  whiteSpace: 'nowrap',
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontSize: 12.25 }}>启用内置本地 MCP Server</span>
                 <ToggleSwitch
                   checked={draft.mcp.enabled}
                   onChange={(v) => {
