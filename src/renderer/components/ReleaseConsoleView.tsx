@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   FileText,
@@ -24,6 +24,9 @@ import type {
 } from '../../shared/types';
 import { ConfirmDialog, EmptyState, NoticeBanner, StatusPill } from './UiPrimitives';
 
+const AUTO_REFRESH_INTERVAL_MS = 60_000;
+const STATUS_CHECK_CONCURRENCY = 3;
+
 export function ReleaseConsoleView({
   snapshot,
   onNavigate,
@@ -37,7 +40,19 @@ export function ReleaseConsoleView({
   const [selectedId, setSelectedId] = useState<string>(config.services[0]?.id || '');
 
   const [statusMap, setStatusMap] = useState<Record<string, ServiceRuntimeStatus>>({});
+  const [statusErrorMap, setStatusErrorMap] = useState<Record<string, string>>({});
+  const [checkingIds, setCheckingIds] = useState<Set<string>>(() => new Set());
   const [checkingAll, setCheckingAll] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<string>('');
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(
+    () => localStorage.getItem('agenti-release-auto-refresh') !== '0',
+  );
+  const [inspectingLocal, setInspectingLocal] = useState(false);
+  const mountedRef = useRef(true);
+  const checkingAllRef = useRef(false);
+  const lastCheckedTsRef = useRef(0);
+  const servicesRef = useRef(config.services);
+  servicesRef.current = config.services;
 
   const [inspectRes, setInspectRes] = useState<ServiceInspectResult | null>(null);
   const [planRes, setPlanRes] = useState<DeployPlan | null>(null);
@@ -118,22 +133,166 @@ export function ReleaseConsoleView({
     return recentDeployments.find((d) => d.serviceId === selectedService.id) || null;
   }, [recentDeployments, selectedService]);
 
-  const handleCheckAllStatus = async () => {
-    setCheckingAll(true);
-    setNotice(null);
+  const checkSingleStatus = useCallback(async (serviceId: string, showNotice = false) => {
+    if (!mountedRef.current) return;
+    setCheckingIds((prev) => {
+      const next = new Set(prev);
+      next.add(serviceId);
+      return next;
+    });
     try {
-      const deployables = config.services.filter((s) => s.enabled && s.deploy);
-      await Promise.all(
-        deployables.map(async (svc) => {
-          const res = await window.agenti.checkServiceStatus(svc.id);
-          if (res.ok && res.status) {
-            setStatusMap((prev) => ({ ...prev, [svc.id]: res.status! }));
-          }
-        }),
-      );
+      const res = await window.agenti.checkServiceStatus(serviceId);
+      if (!mountedRef.current) return;
+      if (res.ok && res.status) {
+        setStatusMap((prev) => ({ ...prev, [serviceId]: res.status! }));
+        setStatusErrorMap((prev) => {
+          if (!(serviceId in prev)) return prev;
+          const next = { ...prev };
+          delete next[serviceId];
+          return next;
+        });
+        if (showNotice) {
+          setNotice({ tone: 'info', text: `${res.status.serviceName}: ${res.status.summary}` });
+        }
+      } else {
+        const errMsg = res.error || '查询状态失败';
+        setStatusErrorMap((prev) => ({ ...prev, [serviceId]: errMsg }));
+        if (showNotice) setNotice({ tone: 'error', text: errMsg });
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const errMsg = (err as Error).message || '查询状态失败';
+      setStatusErrorMap((prev) => ({ ...prev, [serviceId]: errMsg }));
+      if (showNotice) setNotice({ tone: 'error', text: errMsg });
     } finally {
-      setCheckingAll(false);
+      if (mountedRef.current) {
+        setCheckingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(serviceId);
+          return next;
+        });
+      }
     }
+  }, []);
+
+  const handleCheckAllStatus = useCallback(
+    async (silent = false) => {
+      if (checkingAllRef.current) return;
+      const deployables = servicesRef.current.filter((s) => s.enabled && s.deploy);
+      if (deployables.length === 0) return;
+
+      checkingAllRef.current = true;
+      if (mountedRef.current) {
+        setCheckingAll(true);
+        if (!silent) setNotice(null);
+      }
+
+      try {
+        let cursor = 0;
+        const workerCount = Math.min(STATUS_CHECK_CONCURRENCY, deployables.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (mountedRef.current) {
+              const idx = cursor++;
+              if (idx >= deployables.length) break;
+              await checkSingleStatus(deployables[idx].id, false);
+            }
+          }),
+        );
+        if (mountedRef.current) {
+          lastCheckedTsRef.current = Date.now();
+          setLastCheckedAt(
+            new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          );
+        }
+      } finally {
+        checkingAllRef.current = false;
+        if (mountedRef.current) setCheckingAll(false);
+      }
+    },
+    [checkSingleStatus],
+  );
+
+  // Track mount lifetime
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Auto-detect all deployable services when entering the console or when service count changes
+  const deployableKey = useMemo(
+    () =>
+      config.services
+        .filter((s) => s.enabled && s.deploy)
+        .map((s) => s.id)
+        .join(','),
+    [config.services],
+  );
+
+  useEffect(() => {
+    if (!deployableKey) return;
+    void handleCheckAllStatus(true);
+  }, [deployableKey, handleCheckAllStatus]);
+
+  // Periodic background auto-refresh while visible and idle
+  useEffect(() => {
+    if (!autoRefresh || !deployableKey) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden || busyAction !== '') return;
+      void handleCheckAllStatus(true);
+    }, AUTO_REFRESH_INTERVAL_MS);
+
+    const onVisible = () => {
+      if (
+        !document.hidden &&
+        busyAction === '' &&
+        Date.now() - lastCheckedTsRef.current >= AUTO_REFRESH_INTERVAL_MS
+      ) {
+        void handleCheckAllStatus(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [autoRefresh, deployableKey, busyAction, handleCheckAllStatus]);
+
+  // Auto-inspect local Git branch & dirty state when selecting a service (pure local, fast)
+  useEffect(() => {
+    if (!selectedService?.id) {
+      setInspectRes(null);
+      return;
+    }
+    let alive = true;
+    setInspectingLocal(true);
+    void window.agenti
+      .inspectService(selectedService.id)
+      .then((res) => {
+        if (!alive) return;
+        if (res.ok && res.inspect) setInspectRes(res.inspect);
+        else setInspectRes(null);
+      })
+      .catch(() => {
+        if (alive) setInspectRes(null);
+      })
+      .finally(() => {
+        if (alive) setInspectingLocal(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedService?.id]);
+
+  const toggleAutoRefresh = () => {
+    setAutoRefresh((prev) => {
+      const next = !prev;
+      localStorage.setItem('agenti-release-auto-refresh', next ? '1' : '0');
+      if (next) void handleCheckAllStatus(true);
+      return next;
+    });
   };
 
   const handleInspect = async () => {
@@ -180,6 +339,9 @@ export function ReleaseConsoleView({
         tone: res.ok ? (res.warning ? 'warn' : 'success') : 'error',
         text: res.summary,
       });
+      if (selectedService.deploy) {
+        void checkSingleStatus(selectedService.id, false);
+      }
     } finally {
       setBusyAction('');
     }
@@ -189,13 +351,7 @@ export function ReleaseConsoleView({
     if (!selectedService) return;
     setBusyAction('status');
     try {
-      const res = await window.agenti.checkServiceStatus(selectedService.id);
-      if (res.ok && res.status) {
-        setStatusMap((prev) => ({ ...prev, [selectedService.id]: res.status! }));
-        setNotice({ tone: 'info', text: `${selectedService.name}: ${res.status.summary}` });
-      } else {
-        setNotice({ tone: 'error', text: res.error || '查询状态失败' });
-      }
+      await checkSingleStatus(selectedService.id, true);
     } finally {
       setBusyAction('');
     }
@@ -238,6 +394,9 @@ export function ReleaseConsoleView({
         backupName,
       });
       setNotice({ tone: res.ok ? 'success' : 'error', text: res.summary });
+      if (selectedService.deploy) {
+        void checkSingleStatus(selectedService.id, false);
+      }
     } finally {
       setBusyAction('');
     }
@@ -273,11 +432,26 @@ export function ReleaseConsoleView({
           </button>
           <button
             type="button"
+            className={`btn btn-sm ${autoRefresh ? 'is-auto-on' : ''}`}
+            title={
+              autoRefresh
+                ? `已开启每 60 秒自动检测${lastCheckedAt ? `（上次检测：${lastCheckedAt}）` : ''}，点击暂停`
+                : '点击开启每 60 秒自动检测服务状态'
+            }
+            onClick={toggleAutoRefresh}
+          >
+            <span className={`status-dot-inline ${autoRefresh ? 'ok' : 'off'}`} style={{ marginRight: 0 }} />
+            <span>{autoRefresh ? (lastCheckedAt ? `自动 · ${lastCheckedAt}` : '自动刷新') : '已暂停刷新'}</span>
+          </button>
+          <button
+            type="button"
             className="btn btn-sm"
             disabled={checkingAll || config.services.length === 0}
-            onClick={() => void handleCheckAllStatus()}
+            title="立即并发检测全部可发布服务状态"
+            onClick={() => void handleCheckAllStatus(false)}
           >
-            <Activity size={13} /> {checkingAll ? '体检中...' : '全部服务状态'}
+            <RefreshCw size={13} className={checkingAll ? 'spin' : ''} />
+            {checkingAll ? '检测中...' : '全部服务状态'}
           </button>
         </div>
       </div>
@@ -335,19 +509,30 @@ export function ReleaseConsoleView({
               {filteredServices.map((svc) => {
                 const active = selectedService?.id === svc.id;
                 const runtime = statusMap[svc.id];
-                const dotCls =
-                  runtime?.status === 'running'
+                const errText = statusErrorMap[svc.id];
+                const isChecking = checkingIds.has(svc.id);
+                const dotCls = isChecking
+                  ? 'pulse'
+                  : runtime?.status === 'running'
                     ? 'ok'
                     : runtime?.status === 'degraded'
                       ? 'warn'
-                      : 'off';
-                const subtitle = svc.build.subModule || svc.deploy?.kind || 'library-only';
+                      : runtime?.status === 'stopped' || errText
+                        ? 'err'
+                        : 'off';
+                const subtitle = isChecking
+                  ? '探测中...'
+                  : runtime
+                    ? runtime.summary
+                    : errText
+                      ? `探测失败：${errText}`
+                      : svc.build.subModule || svc.deploy?.kind || 'library-only';
                 return (
                   <button
                     key={svc.id}
                     type="button"
                     className={`release-service-row ${active ? 'active' : ''}`}
-                    title={`${svc.displayName || svc.name}\n${svc.build.repoPath || ''}${svc.build.subModule ? ` / ${svc.build.subModule}` : ''}${runtime ? `\n${runtime.summary}` : ''}`}
+                    title={`${svc.displayName || svc.name}\n${svc.build.repoPath || ''}${svc.build.subModule ? ` / ${svc.build.subModule}` : ''}${runtime ? `\n${runtime.summary}` : errText ? `\n探测失败：${errText}` : ''}`}
                     onClick={() => {
                       setSelectedId(svc.id);
                       setInspectRes(null);
@@ -363,8 +548,8 @@ export function ReleaseConsoleView({
                         {svc.stack === 'maven' ? 'java' : svc.stack}
                       </span>
                     </div>
-                    <div className="release-service-sub mono">
-                      {runtime ? runtime.summary : subtitle}
+                    <div className={`release-service-sub mono ${errText && !runtime ? 'is-err' : ''}`}>
+                      {subtitle}
                     </div>
                   </button>
                 );
@@ -462,7 +647,9 @@ export function ReleaseConsoleView({
                                 ? 'success'
                                 : statusMap[selectedService.id].status === 'degraded'
                                   ? 'warn'
-                                  : 'neutral'
+                                  : statusMap[selectedService.id].status === 'stopped'
+                                    ? 'danger'
+                                    : 'neutral'
                             }
                           >
                             {statusMap[selectedService.id].status}
@@ -508,16 +695,28 @@ export function ReleaseConsoleView({
                   <div className="cockpit-kpi-strip is-3col">
                     <div className="cockpit-kpi">
                       <div className="cockpit-kpi-label">运行态遥测</div>
-                      <div className="cockpit-kpi-value" title={statusMap[selectedService.id]?.summary}>
-                        {statusMap[selectedService.id]?.summary || '点击「检查状态」探测'}
+                      <div
+                        className="cockpit-kpi-value"
+                        title={statusMap[selectedService.id]?.summary || statusErrorMap[selectedService.id]}
+                      >
+                        {checkingIds.has(selectedService.id)
+                          ? '正在探测...'
+                          : statusMap[selectedService.id]?.summary ||
+                            (statusErrorMap[selectedService.id]
+                              ? `探测失败：${statusErrorMap[selectedService.id]}`
+                              : selectedService.deploy
+                                ? '等待自动探测'
+                                : '仅本地构建库')}
                       </div>
                     </div>
                     <div className="cockpit-kpi">
                       <div className="cockpit-kpi-label">本地分支与体检</div>
                       <div className="cockpit-kpi-value">
-                        {inspectRes
-                          ? `${inspectRes.currentBranch || '-'} · ${inspectRes.isDirty ? `${inspectRes.dirtyFiles.length} 改动` : '干净'}`
-                          : '待体检'}
+                        {inspectingLocal && !inspectRes
+                          ? '检测中...'
+                          : inspectRes
+                            ? `${inspectRes.currentBranch || '-'} · ${inspectRes.isDirty ? `${inspectRes.dirtyFiles.length} 改动` : '干净'}`
+                            : '未检测到本地仓库'}
                       </div>
                     </div>
                     <div className="cockpit-kpi">

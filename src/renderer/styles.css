@@ -881,6 +881,18 @@ textarea {
   background: var(--warn);
   box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);
 }
+.status-dot-inline.err {
+  background: var(--danger);
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.45);
+}
+.status-dot-inline.pulse {
+  background: var(--accent-text);
+  animation: agenti-pulse 1.1s ease-in-out infinite;
+}
+@keyframes agenti-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
 
 /* ============================================================================
    Floating Main Glass Workspace & Header
@@ -1654,6 +1666,9 @@ textarea {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.release-service-sub.is-err {
+  color: var(--danger);
 }
 
 .release-detail-pane {
