@@ -1,9 +1,9 @@
-# Agenti — 本地研发交付 Agent 工作台架构与接口设计文档
+# Agent One — 本地研发交付 Agent 工作台架构与接口设计文档
 
 > **版本**：v0.1 Draft（架构评审稿）  
-> **仓库目录**：`D:\vibeCode\agenti`  
-> **安装包产物**：`Agenti-Setup-<version>.exe`（Windows NSIS）  
-> **用户数据目录**：`%APPDATA%\Agenti`（macOS: `~/Library/Application Support/Agenti`，Linux: `~/.config/Agenti`）  
+> **仓库目录**：`D:\vibeCode\agent-one`  
+> **安装包产物**：`Agent-One-Setup-<version>.exe`（Windows NSIS）  
+> **用户数据目录**：`%APPDATA%\Agenti`（历史兼容目录；macOS: `~/Library/Application Support/Agenti`，Linux: `~/.config/Agenti`）  
 > **核心定位**：融合原 **BugPilot**（多源缺陷监控与 AI 调度）与 **Deploy**（构建发版与回滚引擎），构建面向「**缺陷收单 → AI 排查修复 → 自动依赖识别与发版校验 → 平台流转闭环**」的一体化本地研发交付 Agent 工作台，并通过**内置本地 MCP Server** 对外向 T3 Code / Codex / Antigravity / CodeBuddy / Claude Code 等主流 Coding Agent 暴露安全受控的交付工具链。
 
 ---
@@ -38,7 +38,7 @@ flowchart LR
    - 代码库严禁出现个人 IP、路径、账号、私钥或业务仓库名；
    - 所有敏感凭据（禅道密码、Git Token、SSH 密码/口令、数据库密码、加密环境变量）全部通过 Electron `safeStorage` 落盘加密，MCP 侧永不向模型输出明文密钥。
 5. **平滑迁移，不中断现有工具**
-   - 独立建设在 `D:\vibeCode\agenti`，与既有 `BugPilot` / `Deploy` 互不冲突；
+   - 独立建设在 `D:\vibeCode\agent-one`，与既有 `BugPilot` / `Deploy` 互不冲突；
    - 首次启动支持一键导入现有 `%APPDATA%\BugPilot\bugpilot-data.json` 与 `%APPDATA%\jar-docker-deployer\deploy-config.json`。
 
 ---
@@ -55,10 +55,10 @@ flowchart LR
 | MCP 协议层 | 自研轻量标准 JSON-RPC 2.0 MCP Server + 零依赖 `stdio` 桥接脚本 | 兼顾 Streamable HTTP 与 `stdio`，桥接脚本 `agenti-mcp.mjs` 零第三方依赖，跨所有 AI CLI 开箱即用 |
 | 测试框架 | `node:test` + `assert/strict` | 零额外重依赖，覆盖引擎、依赖分析、策略网关与 MCP 端到端链路 |
 
-### 2.2 目录规划（`D:\vibeCode\agenti`）
+### 2.2 目录规划（`D:\vibeCode\agent-one`）
 
 ```text
-D:\vibeCode\agenti\
+D:\vibeCode\agent-one\
 ├─ docs\
 │  └─ architecture.md                 # 本架构与接口设计文档
 ├─ assets\                            # 应用图标（icon.png / icon.ico）
@@ -531,7 +531,7 @@ sequenceDiagram
 
 ## 10. 架构确认记录
 
-- **产品名称与目录**：`Agenti`，代码位于 `D:\vibeCode\agenti`，安装包 `Agenti-Setup-<version>.exe`，数据目录 `%APPDATA%\Agenti`。
+- **产品名称与目录**：`Agent One`，代码位于 `D:\vibeCode\agent-one`，安装包 `Agent-One-Setup-<version>.exe`，数据目录沿用 `%APPDATA%\Agenti`（兼容既有配置与 MCP 桥接）。
 - **MCP Tool 清单**：确认按 4 组 19 个核心 Tool 落地（后续按实战需求再增量扩展）。
 - **人工审批机制**：确认采用「挂起返回 `waiting_approval` + 一次性作用域受限 `approvalToken` + 自动 `resume` 原会话」，永不因等待人工而超时断链。
 - **多技术栈范围**：确认在 Phase 1 同步内置 **Java/Maven、前端 Vue/React（静态原子切链 + Nginx reload + 探活回滚）、Node 服务（Docker/PM2/systemd）与 Custom** 四类构建与部署器。
