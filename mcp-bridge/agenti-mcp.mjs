@@ -13,15 +13,19 @@ import path from 'node:path';
 function getRuntimeMetadataPath() {
   const override = (process.env.AGENTI_MCP_RUNTIME_FILE || '').trim();
   if (override) return override;
+  let baseDir;
   if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-    return path.join(appData, 'Agenti', 'mcp-runtime.json');
+    baseDir = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  } else if (process.platform === 'darwin') {
+    baseDir = path.join(os.homedir(), 'Library', 'Application Support');
+  } else {
+    baseDir = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
   }
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'Agenti', 'mcp-runtime.json');
-  }
-  const xdg = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-  return path.join(xdg, 'Agenti', 'mcp-runtime.json');
+  const primary = path.join(baseDir, 'Agent One', 'mcp-runtime.json');
+  if (fs.existsSync(primary)) return primary;
+  const legacy = path.join(baseDir, 'Agenti', 'mcp-runtime.json');
+  if (fs.existsSync(legacy)) return legacy;
+  return primary;
 }
 
 function isPidAlive(pid) {

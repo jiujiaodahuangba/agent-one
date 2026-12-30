@@ -3,7 +3,7 @@
 > **版本**：v0.1 Draft（架构评审稿）  
 > **仓库目录**：`D:\vibeCode\agent-one`  
 > **安装包产物**：`Agent-One-Setup-<version>.exe`（Windows NSIS）  
-> **用户数据目录**：`%APPDATA%\Agenti`（历史兼容目录；macOS: `~/Library/Application Support/Agenti`，Linux: `~/.config/Agenti`）  
+> **用户数据目录**：`%APPDATA%\Agent One`（配置文件 `agent-one-data.json`，启动时自动从旧 `%APPDATA%\Agenti\agenti-data.json` 无损复制迁移；macOS: `~/Library/Application Support/Agent One`，Linux: `~/.config/Agent One`）  
 > **核心定位**：融合原 **BugPilot**（多源缺陷监控与 AI 调度）与 **Deploy**（构建发版与回滚引擎），构建面向「**缺陷收单 → AI 排查修复 → 自动依赖识别与发版校验 → 平台流转闭环**」的一体化本地研发交付 Agent 工作台，并通过**内置本地 MCP Server** 对外向 T3 Code / Codex / Antigravity / CodeBuddy / Claude Code 等主流 Coding Agent 暴露安全受控的交付工具链。
 
 ---
@@ -398,8 +398,8 @@ export interface IDeployTarget {
 
 - **传输双支持**：
   1. **主进程回环 HTTP 端点**：仅监听 `127.0.0.1:<随机端口>`，实现 MCP Streamable HTTP (`POST /mcp`)，Header 强制 `Authorization: Bearer <per-launch-token>`，严格拒绝任何携带浏览器 `Origin` 或非回环 `Host` 的请求；
-  2. **固定 `stdio` 桥接脚本 (`agenti-mcp.mjs`)**：安装/启动时自动同步到 `%USERPROFILE%\.agenti\mcp\agenti-mcp.mjs`（零外部依赖），读取 `%APPDATA%\Agenti\mcp-runtime.json`（含 `pid`、`url`、`token`）转发 JSON-RPC 请求。
-- **严格生命周期绑定**：Agenti 启动写入 `mcp-runtime.json`（权限 `0600`），退出自动删除；若 Agenti 未启动或 PID 已退出，桥接脚本立即返回标准 MCP 错误提示启动 Agenti。
+  2. **固定 `stdio` 桥接脚本 (`agenti-mcp.mjs`)**：安装/启动时自动同步到 `%USERPROFILE%\.agenti\mcp\agenti-mcp.mjs`（零外部依赖），优先读取 `%APPDATA%\Agent One\mcp-runtime.json`（兼容旧 `%APPDATA%\Agenti\mcp-runtime.json`）转发 JSON-RPC 请求。
+- **严格生命周期绑定**：Agent One 启动写入 `mcp-runtime.json`（权限 `0600`），退出自动删除；若 Agent One 未启动或 PID 已退出，桥接脚本立即返回标准 MCP 错误提示启动 Agent One。
 - **线程上下文透传**：Agenti 调度任意 AI 执行器时注入环境变量 `AGENTI_TASK_ID=<taskId>` 与 `AGENTI_ISSUE_KEY=<issueKey>`，桥接脚本自动将其附在 HTTP Header `X-Agenti-Task-Id` 上，使得所有工具调用天然归属到对应任务线程并实时驱动 UI 卡片。
 
 ### 5.2 MCP Tools 完整清单
@@ -531,7 +531,7 @@ sequenceDiagram
 
 ## 10. 架构确认记录
 
-- **产品名称与目录**：`Agent One`，代码位于 `D:\vibeCode\agent-one`，安装包 `Agent-One-Setup-<version>.exe`，数据目录沿用 `%APPDATA%\Agenti`（兼容既有配置与 MCP 桥接）。
+- **产品名称与目录**：`Agent One`，代码位于 `D:\vibeCode\agent-one`，安装包 `Agent-One-Setup-<version>.exe`，数据目录 `%APPDATA%\Agent One`（自动从旧 `%APPDATA%\Agenti` 无损迁移）。
 - **MCP Tool 清单**：确认按 4 组 19 个核心 Tool 落地（后续按实战需求再增量扩展）。
 - **人工审批机制**：确认采用「挂起返回 `waiting_approval` + 一次性作用域受限 `approvalToken` + 自动 `resume` 原会话」，永不因等待人工而超时断链。
 - **多技术栈范围**：确认在 Phase 1 同步内置 **Java/Maven、前端 Vue/React（静态原子切链 + Nginx reload + 探活回滚）、Node 服务（Docker/PM2/systemd）与 Custom** 四类构建与部署器。

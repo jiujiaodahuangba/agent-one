@@ -842,8 +842,36 @@ if (!gotLock) {
 } else {
   app.setName('Agent One');
   if (smokeExitMs <= 0 && !app.commandLine.hasSwitch('user-data-dir')) {
-    // Preserve existing %APPDATA%/Agenti userData directory for seamless upgrades & MCP runtime compatibility
-    app.setPath('userData', path.join(app.getPath('appData'), 'Agenti'));
+    const appDataDir = app.getPath('appData');
+    const nextUserDir = path.join(appDataDir, 'Agent One');
+    const legacyUserDir = path.join(appDataDir, 'Agenti');
+    try {
+      const targetData = path.join(nextUserDir, 'agent-one-data.json');
+      const legacyData = path.join(legacyUserDir, 'agenti-data.json');
+      if (fs.existsSync(legacyUserDir) && !fs.existsSync(targetData) && fs.existsSync(legacyData)) {
+        fs.mkdirSync(nextUserDir, { recursive: true });
+        // Copy Chromium Local State FIRST so safeStorage (os_crypt AES key) decrypts all migrated secrets cleanly
+        const legacyLocalState = path.join(legacyUserDir, 'Local State');
+        const targetLocalState = path.join(nextUserDir, 'Local State');
+        if (fs.existsSync(legacyLocalState) && !fs.existsSync(targetLocalState)) {
+          fs.copyFileSync(legacyLocalState, targetLocalState);
+        }
+        fs.copyFileSync(legacyData, targetData);
+        const legacyCache = path.join(legacyUserDir, 'agent-models-cache.json');
+        const targetCache = path.join(nextUserDir, 'agent-models-cache.json');
+        if (fs.existsSync(legacyCache) && !fs.existsSync(targetCache)) {
+          fs.copyFileSync(legacyCache, targetCache);
+        }
+        const legacyMedia = path.join(legacyUserDir, 'media-cache');
+        const targetMedia = path.join(nextUserDir, 'media-cache');
+        if (fs.existsSync(legacyMedia) && !fs.existsSync(targetMedia)) {
+          fs.cpSync(legacyMedia, targetMedia, { recursive: true });
+        }
+      }
+    } catch {
+      // Non-fatal: keep legacy %APPDATA%/Agenti untouched as backup
+    }
+    app.setPath('userData', nextUserDir);
   }
   if (smokeExitMs <= 0) {
     app.on('second-instance', () => showAndFocusMainWindow());
