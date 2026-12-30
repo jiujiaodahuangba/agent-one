@@ -659,17 +659,8 @@ export function AssetsView({
                     <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          setAdvancedOpen((prev) => ({ ...prev, [svc.id]: !showAdv }))
-                        }
-                        title="展开或收起高级构建与备份参数"
-                      >
-                        <SlidersHorizontal size={12} /> 高级
-                      </button>
-                      <button
-                        type="button"
                         className="btn btn-sm btn-danger"
+                        title="删除此服务"
                         onClick={() =>
                           mutate((c) => ({ ...c, services: c.services.filter((s) => s.id !== svc.id) }))
                         }
@@ -1381,10 +1372,36 @@ export function AssetsView({
                         )}
 
                       {/* Collapsible Advanced Build & Deploy Options */}
+                      <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          style={{
+                            width: '100%',
+                            justifyContent: 'space-between',
+                            height: 30,
+                            padding: '0 8px',
+                            color: showAdv ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          }}
+                          onClick={() =>
+                            setAdvancedOpen((prev) => ({ ...prev, [svc.id]: !showAdv }))
+                          }
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.25, fontWeight: 550 }}>
+                            <SlidersHorizontal size={12} />
+                            高级构建与部署参数
+                          </span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            {showAdv ? '收起' : '展开'}
+                            {showAdv ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          </span>
+                        </button>
+                      </div>
+
                       {showAdv && (
                         <div
                           style={{
-                            marginTop: 10,
+                            marginTop: 8,
                             padding: 10,
                             borderRadius: 8,
                             background: 'var(--bg-surface-2)',
