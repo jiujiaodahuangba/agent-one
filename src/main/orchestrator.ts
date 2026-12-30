@@ -64,6 +64,7 @@ import { candidateToServiceAsset, discoverWorkspaceServices } from './workspaceS
 import {
   captureRepoDirtyBaseline,
   checkRepoGitPreflight,
+  interruptT3Thread,
   isAbortError,
   openAgentApp,
   refreshT3TaskState,
@@ -71,6 +72,7 @@ import {
   runAgentFollowUp,
   runAgentStart,
 } from './agent-runtime/runner';
+import { DispatchQueue } from './dispatchQueue';
 import {
   cleanupExpiredMediaCache,
   configureMediaCacheDir,
@@ -110,12 +112,13 @@ export class AgentiOrchestrator {
   private lastAlertNotifiedAt = new Map<string, number>();
   private parkedTimer: NodeJS.Timeout | null = null;
   private t3Watchers = new Map<string, NodeJS.Timeout>();
+  private t3WatcherFailures = new Map<string, number>();
   private checking = false;
   private lastCheckAt: string | null = null;
   private lastError: string | null = null;
-  private activeCount = 0;
-  private queue: Array<{ taskId: string; run: () => Promise<void> }> = [];
+  private readonly dispatchQueue: DispatchQueue;
   private abortControllers = new Map<string, AbortController>();
+  private pendingStopTaskIds = new Set<string>();
   private bridgeScriptPath = getInstalledBridgeScriptPath();
 
   constructor(
@@ -124,6 +127,25 @@ export class AgentiOrchestrator {
     private readonly devRepoRoot: string,
   ) {
     configureMediaCacheDir(this.store.getUserDataDir());
+    this.dispatchQueue = new DispatchQueue({
+      getMaxConcurrent: () => Math.max(1, Number(this.store.getConfig().dispatch.maxConcurrent) || 2),
+      onJobError: (taskId, err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.store.addLog('error', 'agent', `任务 ${taskId} 执行异常: ${msg}`);
+        const latest = this.store.getTask(taskId);
+        if (latest && (latest.status === 'running' || latest.status === 'queued')) {
+          latest.status = 'failed';
+          latest.phase = 'failed';
+          latest.error = msg;
+          latest.streamingText = undefined;
+          latest.streamingSteps = undefined;
+          latest.updatedAt = new Date().toISOString();
+          this.store.upsertTask(latest);
+          this.recordTaskFinishedEvent(latest);
+        }
+      },
+      onStateChange: () => this.emitState(),
+    });
     this.policyGate = new PolicyGateRuntime({
       onApprovalChanged: (record) => {
         const nextRecord =
@@ -193,6 +215,9 @@ export class AgentiOrchestrator {
     } else {
       this.stopServiceWatchTimer();
     }
+
+    // If user raised maxConcurrent in settings, immediately start waiting queued tasks
+    this.dispatchQueue.drain();
   }
 
   private checkExpiredParkedIssues(notify = true): void {
@@ -205,7 +230,12 @@ export class AgentiOrchestrator {
   }
 
   startT3Watcher(taskId: string): void {
+    const task = this.store.getTask(taskId);
+    if (task && task.agentKind === 't3' && task.status === 'running') {
+      this.dispatchQueue.markExternalActive(taskId);
+    }
     if (this.t3Watchers.has(taskId)) return;
+    this.t3WatcherFailures.delete(taskId);
     const timer = setInterval(async () => {
       const cur = this.store.getTask(taskId);
       if (
@@ -217,10 +247,31 @@ export class AgentiOrchestrator {
         this.stopT3Watcher(taskId);
         return;
       }
-      if (cur.status === 'waiting_approval') return;
+      if (cur.status === 'waiting_approval') {
+        this.dispatchQueue.releaseExternal(taskId);
+        return;
+      }
       const res = await this.refreshTask(taskId);
-      if (!res.ok || (res.task && res.task.status !== 'running')) {
-        this.stopT3Watcher(taskId);
+      if (!res.ok) {
+        const failCount = (this.t3WatcherFailures.get(taskId) || 0) + 1;
+        this.t3WatcherFailures.set(taskId, failCount);
+        if (failCount >= 3) {
+          this.stopT3Watcher(taskId);
+          this.store.addLog(
+            'warn',
+            'agent',
+            `T3 Code 线程状态连续同步失败 ${failCount} 次，已停止轮询并释放并发槽位：${taskId}`,
+          );
+        }
+        return;
+      }
+      this.t3WatcherFailures.delete(taskId);
+      if (res.task && res.task.status !== 'running') {
+        if (res.task.status === 'waiting_approval') {
+          this.dispatchQueue.releaseExternal(taskId);
+        } else {
+          this.stopT3Watcher(taskId);
+        }
       }
     }, 2000);
     this.t3Watchers.set(taskId, timer);
@@ -232,6 +283,8 @@ export class AgentiOrchestrator {
       clearInterval(t);
       this.t3Watchers.delete(taskId);
     }
+    this.t3WatcherFailures.delete(taskId);
+    this.dispatchQueue.releaseExternal(taskId);
   }
 
   async shutdown(): Promise<void> {
@@ -246,6 +299,7 @@ export class AgentiOrchestrator {
     }
     this.webhookServer.stop();
     await this.mcpServer.stop();
+    this.dispatchQueue.clearQueued();
     for (const ctrl of this.abortControllers.values()) {
       ctrl.abort();
     }
@@ -263,8 +317,8 @@ export class AgentiOrchestrator {
       lastCheckAt: this.lastCheckAt,
       lastError: this.lastError,
       issueCount: this.store.getIssuesList().length,
-      activeDispatchCount: this.activeCount,
-      queuedDispatchCount: this.queue.length,
+      activeDispatchCount: this.dispatchQueue.getActiveCount(),
+      queuedDispatchCount: this.dispatchQueue.getQueuedCount(),
       pendingApprovalCount: this.policyGate.getPendingCount(),
       activeReleaseCount: this.releaseEngine.getActiveReleaseCount(),
       webhookListening: this.webhookServer.isListening(),
@@ -378,16 +432,13 @@ export class AgentiOrchestrator {
           if (!isBaselined) {
             this.store.markSourceBaselined(source.id);
           } else {
-            let autoDispatchedInPoll = 0;
             for (const item of fresh) {
               if (this.store.isIssueParked(item.key)) continue;
               const prev = prevMap.get(item.key);
               if (!prev) {
                 events.push({ type: 'added', issue: item });
-                if (autoDispatchedInPoll < 3) {
-                  autoDispatchedInPoll += 1;
-                  void this.handleNewIssueAutoTrigger(item);
-                }
+                // Pass all newly discovered open issues to triage; DispatchQueue enforces maxConcurrent.
+                void this.handleNewIssueAutoTrigger(item);
               } else if (prev.status !== item.status) {
                 events.push({
                   type: 'status-changed',
@@ -1236,19 +1287,8 @@ export class AgentiOrchestrator {
   }
 
   private enqueueTask(taskId: string, job: () => Promise<void>): void {
-    const maxConcurrent = Math.max(1, Number(this.store.getConfig().dispatch.maxConcurrent) || 2);
-    if (this.activeCount < maxConcurrent) {
-      this.activeCount += 1;
-      void job().finally(() => {
-        this.activeCount = Math.max(0, this.activeCount - 1);
-        const next = this.queue.shift();
-        if (next) this.enqueueTask(next.taskId, next.run);
-        this.emitState();
-      });
-    } else {
-      this.queue.push({ taskId, run: job });
-      this.emitState();
-    }
+    this.pendingStopTaskIds.delete(taskId);
+    this.dispatchQueue.enqueue(taskId, job);
   }
 
   private buildAgentMcpEnv(task: DeliveryTask): Record<string, string> {
@@ -1267,6 +1307,7 @@ export class AgentiOrchestrator {
     templateContent: string,
     extraPrompt?: string,
   ): Promise<void> {
+    if (this.pendingStopTaskIds.has(task.id)) return;
     const ctrl = new AbortController();
     this.abortControllers.set(task.id, ctrl);
     const startMs = Date.now();
@@ -1274,14 +1315,20 @@ export class AgentiOrchestrator {
     task.phase = 'investigating';
     task.runStartedAt = new Date(startMs).toISOString();
     task.updatedAt = task.runStartedAt;
-    if (!task.baselineDirtyFiles) {
-      task.baselineDirtyFiles = await captureRepoDirtyBaseline(task.repoPath);
-    }
     this.store.upsertTask(task);
     this.emitState();
 
     try {
+      if (!task.baselineDirtyFiles) {
+        task.baselineDirtyFiles = await captureRepoDirtyBaseline(task.repoPath);
+      }
+      if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) {
+        throw new Error('TASK_ABORTED');
+      }
       const detail = await this.getIssueDetail(task.issueKey);
+      if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) {
+        throw new Error('TASK_ABORTED');
+      }
       const cfg = this.store.getConfig();
       const prefs = this.store.getWorkflowPrefs();
       const gates = resolveEffectiveGates(cfg.policy.gates, task.gatesOverride);
@@ -1338,6 +1385,7 @@ export class AgentiOrchestrator {
         mcpBridgeScriptPath: this.bridgeScriptPath,
         signal: ctrl.signal,
         onProgress: (rawSnippet, streamingText, streamingSteps) => {
+          if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
           task.rawLog = rawSnippet;
           if (streamingText !== undefined) task.streamingText = streamingText;
           if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -1345,6 +1393,9 @@ export class AgentiOrchestrator {
           this.emitState();
         },
       });
+      if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) {
+        throw new Error('TASK_ABORTED');
+      }
 
       const durationMs = Date.now() - startMs;
       task.sessionId = res.sessionId || task.sessionId;
@@ -1388,6 +1439,7 @@ export class AgentiOrchestrator {
       if (hasPendingApproval) {
         task.status = 'waiting_approval';
         task.phase = 'waiting_approval';
+        this.dispatchQueue.releaseExternal(task.id);
       } else {
         task.status = res.status;
         task.phase = res.status === 'completed' ? 'completed' : 'investigating';
@@ -1402,7 +1454,8 @@ export class AgentiOrchestrator {
         this.cb.onTaskFinished?.(task);
       }
     } catch (err) {
-      if (isAbortError(err)) {
+      const stoppedByUser = this.pendingStopTaskIds.has(task.id);
+      if (isAbortError(err) || stoppedByUser) {
         task.status = 'stopped';
         task.phase = 'stopped';
       } else {
@@ -1411,9 +1464,10 @@ export class AgentiOrchestrator {
         task.error = err instanceof Error ? err.message : String(err);
       }
       task.streamingText = undefined;
+      task.streamingSteps = undefined;
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
-      if (task.status === 'failed' || task.status === 'stopped') {
+      if (!stoppedByUser && (task.status === 'failed' || task.status === 'stopped')) {
         this.recordTaskFinishedEvent(task);
       }
       if (task.status === 'failed') {
@@ -1421,6 +1475,7 @@ export class AgentiOrchestrator {
       }
     } finally {
       this.abortControllers.delete(task.id);
+      this.pendingStopTaskIds.delete(task.id);
       this.emitState();
     }
   }
@@ -1444,6 +1499,7 @@ export class AgentiOrchestrator {
     agent: AgentConfig,
     userPrompt: string,
   ): Promise<void> {
+    if (this.pendingStopTaskIds.has(task.id)) return;
     const ctrl = new AbortController();
     this.abortControllers.set(task.id, ctrl);
     const startMs = Date.now();
@@ -1451,9 +1507,6 @@ export class AgentiOrchestrator {
     task.phase = 'investigating';
     task.runStartedAt = new Date(startMs).toISOString();
     task.updatedAt = task.runStartedAt;
-    if (!task.baselineDirtyFiles) {
-      task.baselineDirtyFiles = await captureRepoDirtyBaseline(task.repoPath);
-    }
     task.messages.push({
       role: 'user',
       text: userPrompt,
@@ -1463,6 +1516,12 @@ export class AgentiOrchestrator {
     this.emitState();
 
     try {
+      if (!task.baselineDirtyFiles) {
+        task.baselineDirtyFiles = await captureRepoDirtyBaseline(task.repoPath);
+      }
+      if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) {
+        throw new Error('TASK_ABORTED');
+      }
       const cfg = this.store.getConfig();
       const gates = resolveEffectiveGates(cfg.policy.gates, task.gatesOverride);
       const services = cfg.services.filter((s) => s.enabled !== false);
@@ -1520,6 +1579,7 @@ export class AgentiOrchestrator {
         mcpBridgeScriptPath: this.bridgeScriptPath,
         signal: ctrl.signal,
         onProgress: (rawSnippet, streamingText, streamingSteps) => {
+          if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
           task.rawLog = rawSnippet;
           if (streamingText !== undefined) task.streamingText = streamingText;
           if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -1527,6 +1587,9 @@ export class AgentiOrchestrator {
           this.emitState();
         },
       });
+      if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) {
+        throw new Error('TASK_ABORTED');
+      }
 
       const durationMs = Date.now() - startMs;
       task.sessionId = res.sessionId || task.sessionId;
@@ -1569,6 +1632,7 @@ export class AgentiOrchestrator {
       if (hasPendingApproval) {
         task.status = 'waiting_approval';
         task.phase = 'waiting_approval';
+        this.dispatchQueue.releaseExternal(task.id);
       } else {
         task.status = res.status;
         task.phase = res.status === 'completed' ? 'completed' : 'investigating';
@@ -1582,7 +1646,7 @@ export class AgentiOrchestrator {
         this.cb.onTaskFinished?.(task);
       }
     } catch (err) {
-      if (isAbortError(err)) {
+      if (isAbortError(err) || this.pendingStopTaskIds.has(task.id)) {
         task.status = 'stopped';
         task.phase = 'stopped';
       } else {
@@ -1591,6 +1655,7 @@ export class AgentiOrchestrator {
         task.error = err instanceof Error ? err.message : String(err);
       }
       task.streamingText = undefined;
+      task.streamingSteps = undefined;
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
       if (task.status === 'failed') {
@@ -1598,6 +1663,7 @@ export class AgentiOrchestrator {
       }
     } finally {
       this.abortControllers.delete(task.id);
+      this.pendingStopTaskIds.delete(task.id);
       this.emitState();
     }
   }
@@ -1652,21 +1718,27 @@ export class AgentiOrchestrator {
       if (hasPendingApproval) {
         task.status = 'waiting_approval';
         task.phase = 'waiting_approval';
+        this.dispatchQueue.releaseExternal(task.id);
       } else {
         task.status = state.status;
         task.phase =
           state.status === 'completed'
             ? 'completed'
-            : state.status === 'failed'
-              ? 'failed'
-              : 'investigating';
+            : state.status === 'stopped'
+              ? 'stopped'
+              : state.status === 'failed'
+                ? 'failed'
+                : 'investigating';
+        if (state.status !== 'running') {
+          this.stopT3Watcher(task.id);
+        }
       }
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
       this.emitState();
-      if (prevStatus === 'running' && (task.status === 'completed' || task.status === 'failed')) {
+      if (prevStatus === 'running' && (task.status === 'completed' || task.status === 'failed' || task.status === 'stopped')) {
         this.recordTaskFinishedEvent(task);
-        this.cb.onTaskFinished?.(task);
+        if (task.status !== 'stopped') this.cb.onTaskFinished?.(task);
       }
       return { ok: true, task };
     } catch (err) {
@@ -1674,29 +1746,65 @@ export class AgentiOrchestrator {
     }
   }
 
-  async stopTask(taskId: string): Promise<{ ok: boolean; error?: string }> {
-    this.queue = this.queue.filter((item) => item.taskId !== taskId);
+  async stopTask(taskId: string): Promise<{ ok: boolean; error?: string; warning?: string }> {
+    this.pendingStopTaskIds.add(taskId);
+    const hadAbortController = this.abortControllers.has(taskId);
+    this.dispatchQueue.cancel(taskId);
     this.stopT3Watcher(taskId);
     const ctrl = this.abortControllers.get(taskId);
     if (ctrl) ctrl.abort();
+
     const task = this.store.getTask(taskId);
+    let warning: string | undefined;
+    if (task && task.agentKind === 't3' && task.sessionId && (task.status === 'running' || task.status === 'waiting_approval')) {
+      const agent = this.store.getConfig().agents.find((a) => a.id === task.agentId);
+      if (agent) {
+        const intr = await interruptT3Thread(agent, task.sessionId, '用户在 Agenti 点击停止任务');
+        if (intr.ok) {
+          this.store.addLog('info', 'agent', `已向 T3 Code 发送中断信号，停止线程 ${task.sessionId}`);
+        } else {
+          warning = `本地已停止跟踪，但未能中断 T3 Code 后台线程：${intr.error || '未知原因'}`;
+          this.store.addLog('warn', 'agent', `${warning} (task=${taskId}, thread=${task.sessionId})`);
+          task.messages.push({
+            role: 'system',
+            text: `⚠️ ${warning}`,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
     if (task && (task.status === 'running' || task.status === 'queued')) {
       task.status = 'stopped';
       task.phase = 'stopped';
       task.streamingText = undefined;
+      task.streamingSteps = undefined;
       task.updatedAt = new Date().toISOString();
       this.store.upsertTask(task);
       this.recordTaskFinishedEvent(task);
       this.emitState();
     }
-    return { ok: true };
+    if (!hadAbortController) {
+      this.pendingStopTaskIds.delete(taskId);
+    }
+    this.dispatchQueue.drain();
+    return { ok: true, warning };
   }
 
   deleteTask(taskId: string): void {
-    this.queue = this.queue.filter((item) => item.taskId !== taskId);
+    this.pendingStopTaskIds.add(taskId);
+    const task = this.store.getTask(taskId);
+    this.dispatchQueue.cancel(taskId);
     this.stopT3Watcher(taskId);
     this.abortControllers.get(taskId)?.abort();
+    if (task && task.agentKind === 't3' && task.sessionId && task.status === 'running') {
+      const agent = this.store.getConfig().agents.find((a) => a.id === task.agentId);
+      if (agent) {
+        void interruptT3Thread(agent, task.sessionId, '用户在 Agenti 删除了该运行中任务');
+      }
+    }
     this.store.deleteTask(taskId);
+    this.dispatchQueue.drain();
     this.emitState();
   }
 
@@ -1770,10 +1878,9 @@ export class AgentiOrchestrator {
     if (params.message?.trim()) {
       this.captureMemoryFromUserInput(params.message, 'user_message', task.id);
     }
-    task.status = 'running';
-    task.phase = 'investigating';
-    task.runStartedAt = new Date().toISOString();
-    task.updatedAt = task.runStartedAt;
+    task.status = 'queued';
+    task.phase = 'queued';
+    task.updatedAt = new Date().toISOString();
     if (mustStartFresh) {
       task.sessionId = undefined;
     }
@@ -1781,9 +1888,16 @@ export class AgentiOrchestrator {
     this.emitState();
 
     this.enqueueTask(task.id, async () => {
+      if (this.pendingStopTaskIds.has(task.id)) return;
       const ctrl = new AbortController();
       this.abortControllers.set(task.id, ctrl);
       const startMs = Date.now();
+      task.status = 'running';
+      task.phase = 'investigating';
+      task.runStartedAt = new Date(startMs).toISOString();
+      task.updatedAt = task.runStartedAt;
+      this.store.upsertTask(task);
+      this.emitState();
       try {
         let out: {
           sessionId?: string;
@@ -1836,6 +1950,7 @@ export class AgentiOrchestrator {
             mcpBridgeScriptPath: this.bridgeScriptPath,
             signal: ctrl.signal,
             onProgress: (rawSnippet, streamingText, streamingSteps) => {
+              if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
               task.rawLog = rawSnippet;
               if (streamingText !== undefined) task.streamingText = streamingText;
               if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -1854,6 +1969,7 @@ export class AgentiOrchestrator {
             mcpBridgeScriptPath: this.bridgeScriptPath,
             signal: ctrl.signal,
             onProgress: (rawSnippet, streamingText, streamingSteps) => {
+              if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
               task.rawLog = rawSnippet;
               if (streamingText !== undefined) task.streamingText = streamingText;
               if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -1907,18 +2023,21 @@ export class AgentiOrchestrator {
           this.cb.onTaskFinished?.(task);
         }
       } catch (err) {
-        task.status = isAbortError(err) ? 'stopped' : 'failed';
+        const stoppedByUser = this.pendingStopTaskIds.has(task.id);
+        task.status = isAbortError(err) || stoppedByUser ? 'stopped' : 'failed';
         task.phase = task.status;
-        if (!isAbortError(err)) task.error = err instanceof Error ? err.message : String(err);
+        if (task.status === 'failed') task.error = err instanceof Error ? err.message : String(err);
         task.streamingText = undefined;
+        task.streamingSteps = undefined;
         task.updatedAt = new Date().toISOString();
         this.store.upsertTask(task);
-        if (task.status === 'failed' || task.status === 'stopped') {
+        if (!stoppedByUser && (task.status === 'failed' || task.status === 'stopped')) {
           this.recordTaskFinishedEvent(task);
         }
         if (task.status === 'failed') this.cb.onTaskFinished?.(task);
       } finally {
         this.abortControllers.delete(task.id);
+        this.pendingStopTaskIds.delete(task.id);
         this.emitState();
       }
     });
@@ -2143,16 +2262,23 @@ export class AgentiOrchestrator {
         : `🛑 已拒绝「${approval.title}」${userNote ? `（意见：${userNote}）` : ''}，正在通知 ${agent.name} 调整方案...`,
       createdAt: new Date().toISOString(),
     });
-    task.status = 'running';
-    task.phase = 'investigating';
+    task.status = 'queued';
+    task.phase = 'queued';
     task.updatedAt = new Date().toISOString();
     this.store.upsertTask(task);
     this.emitState();
 
     this.enqueueTask(task.id, async () => {
+      if (this.pendingStopTaskIds.has(task.id)) return;
       const ctrl = new AbortController();
       this.abortControllers.set(task.id, ctrl);
       const startMs = Date.now();
+      task.status = 'running';
+      task.phase = 'investigating';
+      task.runStartedAt = new Date(startMs).toISOString();
+      task.updatedAt = task.runStartedAt;
+      this.store.upsertTask(task);
+      this.emitState();
       try {
         const out = await runAgentFollowUp({
           agent,
@@ -2165,6 +2291,7 @@ export class AgentiOrchestrator {
           mcpBridgeScriptPath: this.bridgeScriptPath,
           signal: ctrl.signal,
           onProgress: (rawSnippet, streamingText, streamingSteps) => {
+            if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
             task.rawLog = rawSnippet;
             if (streamingText !== undefined) task.streamingText = streamingText;
             if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -2203,9 +2330,13 @@ export class AgentiOrchestrator {
             ? 'completed'
             : 'investigating';
       } catch (err) {
-        task.status = isAbortError(err) ? 'stopped' : 'failed';
+        const stoppedByUser = this.pendingStopTaskIds.has(task.id);
+        task.status = isAbortError(err) || stoppedByUser ? 'stopped' : 'failed';
         task.phase = task.status;
-        if (!isAbortError(err)) task.error = err instanceof Error ? err.message : String(err);
+        if (task.status === 'failed') task.error = err instanceof Error ? err.message : String(err);
+        if (!stoppedByUser && task.status === 'stopped') {
+          this.recordTaskFinishedEvent(task);
+        }
       } finally {
         task.updatedAt = new Date().toISOString();
         this.store.upsertTask(task);
@@ -2217,6 +2348,7 @@ export class AgentiOrchestrator {
           this.cb.onTaskFinished?.(task);
         }
         this.abortControllers.delete(task.id);
+        this.pendingStopTaskIds.delete(task.id);
         this.emitState();
       }
     });
@@ -2512,6 +2644,7 @@ export class AgentiOrchestrator {
           task.phase = 'waiting_approval';
           task.updatedAt = new Date().toISOString();
           this.store.upsertTask(task);
+          this.dispatchQueue.releaseExternal(taskId);
           if (task.issueKey && !task.issueKey.startsWith('chat:')) {
             this.store.appendIssueEvent(task.issueKey, {
               kind: 'approval_request',

@@ -390,7 +390,14 @@ export function ThreadView({
             <button
               type="button"
               className="btn btn-sm btn-danger"
-              onClick={() => void window.agenti.stopTask(task.id)}
+              onClick={async () => {
+                const res = await window.agenti.stopTask(task.id);
+                if (res.warning) {
+                  setNotice({ tone: 'warn', text: res.warning });
+                } else if (!res.ok && res.error) {
+                  setNotice({ tone: 'error', text: res.error });
+                }
+              }}
             >
               <Square size={12} /> 停止
             </button>

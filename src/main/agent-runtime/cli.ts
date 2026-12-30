@@ -108,30 +108,79 @@ function escapeCmdArg(arg: string, doubleEscapeMeta: boolean): string {
   return safe;
 }
 
-export function killProcessTree(child: ReturnType<typeof spawn>): void {
+export function killProcessTree(child: ReturnType<typeof spawn>): Promise<void> {
   if (!child.pid) {
     try {
       child.kill();
     } catch {
       // ignore
     }
-    return;
+    return Promise.resolve();
   }
   if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(capTimer);
+        resolve();
+      };
+      let fallbackDone = false;
+      const fallbackKill = () => {
+        if (fallbackDone) return;
+        fallbackDone = true;
+        try {
+          if (child.exitCode === null && !child.killed) {
+            child.kill();
+          }
+        } catch {
+          // ignore
+        }
+        done();
+      };
+      const capTimer = setTimeout(fallbackKill, 3000);
+      capTimer.unref?.();
+      try {
+        // Do NOT call child.kill() synchronously here: killing the parent wrapper first
+        // prevents taskkill /T from walking and terminating grandchild worker processes.
+        const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+        killer.once('error', fallbackKill);
+        killer.once('close', (code) => {
+          if (code !== 0) fallbackKill();
+          else done();
+        });
+      } catch {
+        fallbackKill();
+      }
+    });
+  }
+  return new Promise((resolve) => {
     try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
+      child.kill('SIGTERM');
     } catch {
-      // ignore
+      resolve();
+      return;
     }
-  }
-  try {
-    child.kill();
-  } catch {
-    // ignore
-  }
+    const forceTimer = setTimeout(() => {
+      if (child.exitCode === null && !child.killed) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+      resolve();
+    }, 1500);
+    forceTimer.unref?.();
+    child.once('exit', () => {
+      clearTimeout(forceTimer);
+      resolve();
+    });
+  });
 }
 
 export function spawnCommand(
@@ -196,9 +245,14 @@ export function spawnCommand(
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let exitDrainTimer: NodeJS.Timeout | null = null;
 
     const cleanup = () => {
       clearTimeout(timer);
+      if (exitDrainTimer) {
+        clearTimeout(exitDrainTimer);
+        exitDrainTimer = null;
+      }
       if (options.signal) options.signal.removeEventListener('abort', onAbort);
     };
 
@@ -206,8 +260,7 @@ export function spawnCommand(
       if (!settled) {
         settled = true;
         cleanup();
-        killProcessTree(child);
-        reject(new Error('TASK_ABORTED'));
+        void killProcessTree(child).finally(() => reject(new Error('TASK_ABORTED')));
       }
     };
 
@@ -217,8 +270,9 @@ export function spawnCommand(
       if (!settled) {
         settled = true;
         cleanup();
-        killProcessTree(child);
-        reject(new Error(`命令执行超时（${Math.round(timeoutMs / 1000)}s）`));
+        void killProcessTree(child).finally(() =>
+          reject(new Error(`命令执行超时（${Math.round(timeoutMs / 1000)}s）`)),
+        );
       }
     }, timeoutMs);
 
@@ -239,6 +293,29 @@ export function spawnCommand(
         cleanup();
         reject(err);
       }
+    });
+
+    child.on('exit', (code) => {
+      if (settled || exitDrainTimer) return;
+      // If a detached grandchild inherits stdout/stderr pipes after the main CLI exits,
+      // Node's 'close' event can hang indefinitely; settle after a brief drain grace period.
+      exitDrainTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        } catch {
+          // ignore
+        }
+        resolve({
+          code: code ?? -1,
+          stdout: options.preserveWhitespace ? stdout : stdout.trim(),
+          stderr: stderr.trim(),
+        });
+      }, 400);
+      exitDrainTimer.unref?.();
     });
 
     child.on('close', (code) => {

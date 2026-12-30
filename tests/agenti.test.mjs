@@ -28,6 +28,8 @@ const mcpRegMod = await import('../dist-electron/main/agent-runtime/mcpRegistrar
 const runnerMod = await import('../dist-electron/main/agent-runtime/runner.js');
 const timelineMod = await import('../dist-electron/shared/issueTimeline.js');
 const approvalOptsMod = await import('../dist-electron/shared/approvalOptions.js');
+const dispatchQueueMod = await import('../dist-electron/main/dispatchQueue.js');
+const cliMod = await import('../dist-electron/main/agent-runtime/cli.js');
 
 const {
   DEFAULT_SAFETY_GATES,
@@ -1854,4 +1856,129 @@ test('approvalOptions normalizes explicit options, extracts 方案 A/B/C from as
   });
   assert.ok(resumeMsg.includes('用户已选定方案'));
   assert.ok(resumeMsg.includes('方案 B（纯前端放开）'));
+});
+
+// ============================================================================
+// 13. DispatchQueue FIFO/Dynamic Concurrency + Process Tree Abort Kill
+// ============================================================================
+test('DispatchQueue drains queued tasks on finish/cancel/external-release/maxConcurrent increase and spawnCommand kills grandchild tree on abort', async () => {
+  const { DispatchQueue } = dispatchQueueMod.default || dispatchQueueMod;
+  const { spawnCommand } = cliMod.default || cliMod;
+
+  let maxConcurrent = 2;
+  const started = [];
+  const resolvers = new Map();
+  const makeJob = (id) => () =>
+    new Promise((resolve) => {
+      started.push(id);
+      resolvers.set(id, resolve);
+    });
+
+  const q = new DispatchQueue({ getMaxConcurrent: () => maxConcurrent });
+  q.enqueue('t1', makeJob('t1'));
+  q.enqueue('t2', makeJob('t2'));
+  q.enqueue('t3', makeJob('t3'));
+  q.enqueue('t4', makeJob('t4'));
+
+  // Wait for microtask start
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(started, ['t1', 't2']);
+  assert.equal(q.getActiveCount(), 2);
+  assert.equal(q.getQueuedCount(), 2);
+
+  // Completing t1 immediately starts t3 (FIFO)
+  resolvers.get('t1')();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(started, ['t1', 't2', 't3']);
+  assert.equal(q.getQueuedCount(), 1);
+
+  // Raising maxConcurrent from 2 -> 3 and calling drain immediately starts t4
+  maxConcurrent = 3;
+  q.drain();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(started, ['t1', 't2', 't3', 't4']);
+  assert.equal(q.getActiveCount(), 3);
+
+  // External async task (T3 Code thread) holds slot until released
+  maxConcurrent = 2;
+  resolvers.get('t2')();
+  resolvers.get('t3')();
+  resolvers.get('t4')();
+  await new Promise((r) => setTimeout(r, 20));
+  q.markExternalActive('ext1');
+  q.markExternalActive('ext2');
+  q.enqueue('t5', makeJob('t5'));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(q.isQueued('t5'), true);
+  assert.equal(started.includes('t5'), false);
+
+  q.releaseExternal('ext1');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(started.includes('t5'), true);
+  resolvers.get('t5')();
+  q.releaseExternal('ext2');
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Verify lowering maxConcurrent preserves FIFO order when jobs finish
+  maxConcurrent = 2;
+  q.enqueue('a1', makeJob('a1'));
+  q.enqueue('a2', makeJob('a2'));
+  q.enqueue('a3', makeJob('a3'));
+  q.enqueue('a4', makeJob('a4'));
+  await new Promise((r) => setTimeout(r, 20));
+  maxConcurrent = 1;
+  resolvers.get('a1')();
+  await new Promise((r) => setTimeout(r, 20));
+  // Active is still 1 (a2), so neither a3 nor a4 starts yet
+  assert.equal(started.includes('a3'), false);
+  assert.equal(started.includes('a4'), false);
+  resolvers.get('a2')();
+  await new Promise((r) => setTimeout(r, 20));
+  // a3 MUST start before a4 (FIFO preserved)
+  assert.equal(started.includes('a3'), true);
+  assert.equal(started.includes('a4'), false);
+  resolvers.get('a3')();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(started.includes('a4'), true);
+  resolvers.get('a4')();
+
+  // Verify spawnCommand kills grandchild process tree on abort (no orphan heartbeat writes)
+  const dir = makeTempDir('kill-tree');
+  const beatFile = path.join(dir, 'beat.txt');
+  try {
+    const childCode = `
+      const { spawn } = require('node:child_process');
+      const fs = require('node:fs');
+      const beat = process.argv[1];
+      const grand = spawn(process.execPath, ['-e', "setInterval(() => require('node:fs').appendFileSync(process.argv[1], 'x'), 50)", beat], { stdio: 'ignore' });
+      console.log('GRAND_PID=' + grand.pid);
+      setInterval(() => {}, 1000);
+    `;
+    const ctrl = new AbortController();
+    let grandPid = 0;
+    const p = spawnCommand(process.execPath, ['-e', childCode, beatFile], {
+      signal: ctrl.signal,
+      timeoutMs: 10_000,
+      onChunk: (chunk) => {
+        const m = String(chunk).match(/GRAND_PID=(\d+)/);
+        if (m) grandPid = Number(m[1]);
+      },
+    });
+    const waitStart = Date.now();
+    while (!grandPid && Date.now() - waitStart < 4000) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.ok(grandPid > 0, 'grandchild pid must be captured');
+    await new Promise((r) => setTimeout(r, 120));
+    ctrl.abort();
+    await assert.rejects(() => p, /TASK_ABORTED/);
+    // Grandchild must already be dead the moment TASK_ABORTED settles (no orphan git locks or runaway workers)
+    assert.throws(() => process.kill(grandPid, 0), 'grandchild process must be dead when abort rejects');
+    const countAfterAbort = fs.existsSync(beatFile) ? fs.readFileSync(beatFile, 'utf8').length : 0;
+    await new Promise((r) => setTimeout(r, 300));
+    const countLater = fs.existsSync(beatFile) ? fs.readFileSync(beatFile, 'utf8').length : 0;
+    assert.equal(countLater, countAfterAbort, 'grandchild process must stop writing after abort');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

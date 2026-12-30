@@ -1709,7 +1709,7 @@ export async function refreshT3TaskState(
   agent: AgentConfig,
   sessionId: string,
 ): Promise<{
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'completed' | 'failed' | 'stopped';
   summary: string;
   workDir?: string;
   messages: Array<{ role: 'user' | 'assistant' | 'system'; text: string; createdAt: string }>;
@@ -1757,9 +1757,11 @@ export async function refreshT3TaskState(
     const status =
       rawState.includes('idle') || rawState.includes('done') || rawState.includes('complete')
         ? 'completed'
-        : rawState.includes('error') || rawState.includes('fail') || Boolean(errText)
-          ? 'failed'
-          : 'running';
+        : rawState.includes('stop') || rawState.includes('interrupt') || rawState.includes('cancel')
+          ? 'stopped'
+          : rawState.includes('error') || rawState.includes('fail') || Boolean(errText)
+            ? 'failed'
+            : 'running';
     return {
       status,
       summary: (errText || lastAssistant?.text || `线程状态：${rawState}`).slice(0, 800),
@@ -1772,6 +1774,170 @@ export async function refreshT3TaskState(
       summary: res.stdout.slice(0, 600) || '已同步',
       messages: [],
     };
+  }
+}
+
+function parseFirstJsonObject(raw: string): Record<string, any> | null {
+  const text = (raw || '').trim();
+  if (!text) return null;
+  try {
+    const direct = JSON.parse(text);
+    if (direct && typeof direct === 'object') return direct as Record<string, any>;
+  } catch {
+    // ignore
+  }
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const sliced = JSON.parse(text.slice(start, end + 1));
+      if (sliced && typeof sliced === 'object') return sliced as Record<string, any>;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function parseMcpResponseJson(rawBody: string): Record<string, any> | null {
+  const direct = parseFirstJsonObject(rawBody);
+  if (direct) return direct;
+  // Support Streamable HTTP SSE framing ("data: {...}")
+  for (const line of (rawBody || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    const parsed = parseFirstJsonObject(payload);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+/**
+ * Interrupts a running top-level T3 Code thread using documented T3 CLI + local MCP
+ * (`t3 mcp url --json`, short-lived least-privilege `orchestration:operate` bearer session,
+ * `t3_thread_interrupt`, and immediate `t3 auth session revoke` cleanup).
+ */
+export async function interruptT3Thread(
+  agent: AgentConfig,
+  sessionId: string,
+  reason = '用户在 Agenti 点击停止任务',
+): Promise<{ ok: boolean; error?: string }> {
+  const tid = (sessionId || '').trim();
+  if (!tid) return { ok: false, error: '缺少 T3 Code 线程 ID' };
+  const bin = resolveAgentCliPath(agent);
+  if (!bin || !findCommandInPath(bin)) {
+    return { ok: false, error: `未找到 T3 Code CLI：${bin || '(空)'}` };
+  }
+
+  let authSessionId = '';
+  try {
+    const urlRes = await spawnCommand(bin, ['mcp', 'url', '--json'], { timeoutMs: 10_000 });
+    const urlObj = parseFirstJsonObject(urlRes.stdout);
+    const mcpUrl = typeof urlObj?.url === 'string' ? urlObj.url.trim() : '';
+    if (!mcpUrl) {
+      return { ok: false, error: urlRes.stderr || '未获取到 T3 Code 本地 MCP 地址' };
+    }
+    const parsedUrl = new URL(mcpUrl);
+    if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsedUrl.hostname)) {
+      return { ok: false, error: `拒绝向非本机地址发送中断请求：${parsedUrl.hostname}` };
+    }
+
+    const issueRes = await spawnCommand(
+      bin,
+      [
+        'auth',
+        'session',
+        'issue',
+        '--scope',
+        'orchestration:operate',
+        '--ttl',
+        '5m',
+        '--label',
+        'agenti-interrupt',
+        '--json',
+      ],
+      { timeoutMs: 10_000 },
+    );
+    const issueObj = parseFirstJsonObject(issueRes.stdout);
+    const token = typeof issueObj?.token === 'string' ? issueObj.token.trim() : '';
+    authSessionId = typeof issueObj?.sessionId === 'string' ? issueObj.sessionId.trim() : '';
+    if (issueRes.code !== 0 || !token) {
+      return { ok: false, error: issueRes.stderr || '无法签发 T3 Code 临时会话令牌' };
+    }
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    };
+
+    const initResp = await fetch(mcpUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'agenti', version: '0.1.0' },
+        },
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!initResp.ok) {
+      return { ok: false, error: `T3 MCP 初始化失败（HTTP ${initResp.status}）` };
+    }
+    const mcpSessionId = initResp.headers.get('mcp-session-id');
+    if (mcpSessionId) headers['mcp-session-id'] = mcpSessionId;
+
+    const callResp = await fetch(mcpUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 't3_thread_interrupt',
+          arguments: {
+            threadId: tid,
+            stop: true,
+            reason,
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const callText = await callResp.text();
+    if (!callResp.ok) {
+      return { ok: false, error: `T3 线程中断失败（HTTP ${callResp.status}）` };
+    }
+    const callObj = parseMcpResponseJson(callText);
+    if (callObj?.error) {
+      return {
+        ok: false,
+        error: String(callObj.error.message || callObj.error.code || 't3_thread_interrupt 调用失败'),
+      };
+    }
+    if (callObj?.result?.isError) {
+      const contentText = Array.isArray(callObj.result.content)
+        ? callObj.result.content.map((c: any) => c?.text || '').join(' ').trim()
+        : '';
+      return { ok: false, error: contentText || 't3_thread_interrupt 返回错误' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (authSessionId) {
+      await spawnCommand(bin, ['auth', 'session', 'revoke', authSessionId], {
+        timeoutMs: 8_000,
+      }).catch(() => undefined);
+    }
   }
 }
 

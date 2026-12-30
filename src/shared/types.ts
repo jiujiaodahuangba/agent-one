@@ -1290,7 +1290,7 @@ export interface AgentiApi {
     message?: string;
     startFresh?: boolean;
   }) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
-  stopTask: (taskId: string) => Promise<{ ok: boolean; error?: string }>;
+  stopTask: (taskId: string) => Promise<{ ok: boolean; error?: string; warning?: string }>;
   deleteTask: (taskId: string) => Promise<void>;
   clearTasks: () => Promise<void>;
   openInAgent: (taskId: string) => Promise<{ ok: boolean; error?: string }>;
