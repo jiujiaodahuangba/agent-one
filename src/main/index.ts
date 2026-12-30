@@ -608,14 +608,35 @@ function registerIpcHandlers(): void {
     },
   );
 
-  // MCP Registration
+  // MCP Registration & Autonomous Agent Controls (A/B/C/D)
   ipcMain.handle('agenti:getMcpRegistrationStatus', () =>
     inspectMcpClientRegistrations(orchestrator!.getBridgeScriptPath()),
   );
   ipcMain.handle(
     'agenti:registerMcpClient',
-    (_e, client: McpClientRegistrationStatus['client']) =>
-      registerMcpClientConfig(client, orchestrator!.getBridgeScriptPath()),
+    (_e, client: McpClientRegistrationStatus['client']) => {
+      const res = registerMcpClientConfig(client, orchestrator!.getBridgeScriptPath());
+      orchestrator?.emitState();
+      return res;
+    },
+  );
+  ipcMain.handle(
+    'agenti:verifyAgentMcp',
+    (_e, agentId: string, options?: { autoFix?: boolean }) =>
+      orchestrator!.verifyAgentMcp(agentId, options),
+  );
+  ipcMain.handle('agenti:runServiceWatchNow', () => orchestrator!.runServiceWatchNow());
+  ipcMain.handle('agenti:investigateServiceAlert', (_e, alertId: string) =>
+    orchestrator!.investigateServiceAlert(alertId),
+  );
+  ipcMain.handle('agenti:dismissServiceAlert', (_e, alertId: string) =>
+    orchestrator!.dismissServiceAlert(alertId),
+  );
+  ipcMain.handle('agenti:acceptMemorySuggestion', (_e, suggestionId: string) =>
+    orchestrator!.acceptMemorySuggestion(suggestionId),
+  );
+  ipcMain.handle('agenti:dismissMemorySuggestion', (_e, suggestionId: string) =>
+    orchestrator!.dismissMemorySuggestion(suggestionId),
   );
 
   // OS Helpers & Logs
@@ -732,6 +753,28 @@ function registerIpcHandlers(): void {
     toastManager.hide();
     return orchestrator!.rejectRequest(approvalId);
   });
+  ipcMain.handle('agenti:toastInvestigateServiceAlert', async (_e, alertId: string) => {
+    toastManager.hide();
+    const res = await orchestrator!.investigateServiceAlert(alertId);
+    if (res.ok && res.task) {
+      showAndFocusMainWindow();
+      mainWindow?.webContents.send('agenti:focusTask', res.task.id);
+    }
+    return { ok: res.ok, error: res.error };
+  });
+  ipcMain.handle(
+    'agenti:toastRollbackServiceAlert',
+    async (_e, serviceId: string, alertId: string) => {
+      toastManager.hide();
+      const svc = store!.getConfig().services.find((s) => s.id === serviceId);
+      if (!svc) return { ok: false, error: `未找到服务: ${serviceId}` };
+      const res = await orchestrator!.rollbackService({ service: svc, latest: true });
+      if (res.ok) {
+        orchestrator!.dismissServiceAlert(alertId);
+      }
+      return { ok: res.ok, summary: res.summary, error: res.ok ? undefined : res.summary };
+    },
+  );
 }
 
 const gotLock = smokeExitMs > 0 ? true : app.requestSingleInstanceLock();
@@ -775,6 +818,27 @@ if (!gotLock) {
             playSound: cfg.toast.playSound,
             theme: resolveTheme(cfg.app.theme),
             events,
+          });
+        },
+        onServiceAlert: (alert) => {
+          const cfg = store!.getConfig();
+          toastManager.show({
+            id: `svc-alert-${alert.id}-${Date.now()}`,
+            kind: 'service_alert',
+            title: `服务异常告警：${alert.serviceName}`,
+            subtitle: `${alert.status === 'stopped' ? '已停止' : '状态异常'} · ${alert.summary}`,
+            durationSeconds: 0,
+            playSound: cfg.toast.playSound,
+            theme: resolveTheme(cfg.app.theme),
+            events: [],
+            serviceAlertEvent: {
+              alertId: alert.id,
+              serviceId: alert.serviceId,
+              serviceName: alert.serviceName,
+              status: alert.status,
+              summary: alert.summary,
+              errorHighlight: alert.errorHighlight,
+            },
           });
         },
         onApprovalRequested: (approval) => {

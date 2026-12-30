@@ -19,6 +19,7 @@ import type {
   IssueItem,
   IssueWorkflowMeta,
   McpRuntimeMetadata,
+  MemorySuggestion,
   RepoGitPreflight,
   ServiceAsset,
   ServiceInspectResult,
@@ -84,6 +85,13 @@ export interface AgentiMcpBackend {
     taskId?: string;
   }) => Promise<DeployResult>;
   isServiceBusy: (service: ServiceAsset) => boolean;
+  saveMemoryRule?: (params: {
+    rule: string;
+    category: MemorySuggestion['category'];
+    reason: string;
+    applyImmediately?: boolean;
+    taskId?: string;
+  }) => { ok: boolean; applied?: boolean; duplicate?: boolean; suggestionId?: string; message: string };
   onLog?: (level: 'info' | 'warn' | 'error' | 'success', message: string) => void;
 }
 
@@ -361,6 +369,29 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
       },
       required: ['title', 'reason'],
+    },
+  },
+  {
+    name: 'agent_save_memory',
+    description:
+      '将对话中学到的可复用团队习惯、分工指派偏好、构建/发版注意事项沉淀为 Agenti 记忆（默认生成待确认建议卡；用户明确说“记住/以后都这样”时可传 applyImmediately: true 直接写入）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rule: { type: 'string', description: '简洁明确的中文习惯或规则（1 句话）' },
+        category: {
+          type: 'string',
+          enum: ['routing', 'deploy', 'code', 'workflow', 'general'],
+          description: '记忆分类',
+        },
+        reason: { type: 'string', description: '沉淀原因或来源说明' },
+        applyImmediately: {
+          type: 'boolean',
+          description: '是否直接追加进 Agent 记忆（仅当用户明确要求记住时设为 true，默认 false 生成建议卡）',
+        },
+        taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID' },
+      },
+      required: ['rule'],
     },
   },
 ];
@@ -1408,6 +1439,33 @@ export class AgentiMcpServer {
             instruction: '已向用户发送人工审批卡片，请结束本轮并等待用户审批回复后自动恢复继续。',
           },
         };
+      }
+
+      case 'agent_save_memory': {
+        const rule = String(args.rule || '').trim();
+        if (!rule) {
+          return { payload: { ok: false, error: 'agent_save_memory 需要提供 rule' }, isError: true };
+        }
+        const categoryRaw = String(args.category || 'general');
+        const category: MemorySuggestion['category'] = (
+          ['routing', 'deploy', 'code', 'workflow', 'general'].includes(categoryRaw)
+            ? categoryRaw
+            : 'general'
+        ) as MemorySuggestion['category'];
+        const reason = String(args.reason || '由 Agent 在执行中自动提炼').trim();
+        const applyImmediately = Boolean(args.applyImmediately);
+
+        if (!this.backend.saveMemoryRule) {
+          return { payload: { ok: false, error: '当前运行环境不支持写入 Agent 记忆' }, isError: true };
+        }
+        const res = this.backend.saveMemoryRule({
+          rule,
+          category,
+          reason,
+          applyImmediately,
+          taskId: task?.id || (taskId !== 'external-mcp-client' ? taskId : undefined),
+        });
+        return { payload: res, isError: !res.ok };
       }
 
       default:

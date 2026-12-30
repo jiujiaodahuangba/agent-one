@@ -1,18 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
+  Brain,
   Check,
   Download,
   FolderSearch,
   GitFork,
   Inbox,
   Play,
+  Plug,
   Rocket,
+  RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react';
 import { isIssueOpen } from '../../shared/issueFilters';
@@ -22,6 +27,7 @@ import type {
   AgentiSnapshot,
   DispatchMode,
 } from '../../shared/types';
+import type { SettingsSection } from './AppSettingsView';
 import { ComposerControlBar } from './ComposerControlBar';
 import { NoticeBanner, StatusPill } from './UiPrimitives';
 
@@ -55,6 +61,7 @@ export function AgentHomeView({
   onOpenTask,
   onOpenInbox,
   onOpenSetup,
+  onOpenSettings,
 }: {
   snapshot: AgentiSnapshot;
   agentHealthMap: Record<string, AgentHealthStatus>;
@@ -62,8 +69,9 @@ export function AgentHomeView({
   onOpenTask: (taskId: string) => void;
   onOpenInbox: (issueKey?: string) => void;
   onOpenSetup: () => void;
+  onOpenSettings?: (section?: SettingsSection) => void;
 }) {
-  const { config, issues, parkedIssues, approvals } = snapshot;
+  const { config, issues, parkedIssues, approvals, serviceAlerts = [], memorySuggestions = [], mcpClientStatuses = [], status } = snapshot;
 
   const availableAgents = useMemo(() => {
     return config.agents.filter((a) => a.enabled);
@@ -122,6 +130,69 @@ export function AgentHomeView({
     () => approvals.filter((a) => a.status === 'pending'),
     [approvals],
   );
+  const openServiceAlerts = useMemo(
+    () => serviceAlerts.filter((a) => !a.acknowledged),
+    [serviceAlerts],
+  );
+
+  // D. Pre-dispatch MCP connectivity check for currently selected engine
+  const selectedAgentMcpStatus = useMemo(() => {
+    if (!selectedAgent || selectedAgent.kind === 'custom') return null;
+    if (selectedAgent.kind === 'claude') {
+      return { registered: true, canAutoRegister: true };
+    }
+    const found = mcpClientStatuses.find((s) => s.client === selectedAgent.kind);
+    return {
+      registered: Boolean(found?.registered),
+      canAutoRegister:
+        selectedAgent.kind === 'codex' ||
+        selectedAgent.kind === 'antigravity' ||
+        selectedAgent.kind === 'codebuddy',
+    };
+  }, [selectedAgent, mcpClientStatuses]);
+
+  const handleAutoConnectMcp = async () => {
+    if (!selectedAgent) return;
+    setBusyAction('mcp-connect');
+    try {
+      const res = await window.agenti.verifyAgentMcp(selectedAgent.id, { autoFix: true });
+      setNotice({
+        tone: res.registered ? 'success' : 'warn',
+        text: res.message,
+      });
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleInvestigateAlert = async (alertId: string) => {
+    setBusyAction(`alert-ai-${alertId}`);
+    try {
+      const res = await window.agenti.investigateServiceAlert(alertId);
+      if (!res.ok || !res.task) {
+        setNotice({ tone: 'error', text: res.error || '启动 AI 异常排查失败' });
+        return;
+      }
+      onOpenTask(res.task.id);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleRollbackAlert = async (serviceId: string, alertId: string) => {
+    setBusyAction(`alert-rb-${alertId}`);
+    try {
+      const res = await window.agenti.rollbackService({ serviceId, latest: true });
+      if (res.ok) {
+        await window.agenti.dismissServiceAlert(alertId);
+        setNotice({ tone: 'success', text: res.summary });
+      } else {
+        setNotice({ tone: 'error', text: res.summary });
+      }
+    } finally {
+      setBusyAction('');
+    }
+  };
 
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? prompt).trim();
@@ -254,6 +325,64 @@ export function AgentHomeView({
             </div>
           ))}
 
+          {/* B. Proactive Service Anomaly Alert Cards */}
+          {openServiceAlerts.map((alert) => (
+            <div key={alert.id} className="delivery-card service-alert-card">
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9, minWidth: 0, flex: 1 }}>
+                  <AlertTriangle size={18} style={{ color: 'var(--danger-solid)', flexShrink: 0, marginTop: 2 }} />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 650, fontSize: 13.5 }}>服务异常告警：{alert.serviceName}</span>
+                      <StatusPill tone="danger">{alert.status === 'stopped' ? '已停止' : '状态异常'}</StatusPill>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{alert.summary}</span>
+                    </div>
+                    {alert.errorHighlight && (
+                      <pre className="service-alert-log mono">{alert.errorHighlight}</pre>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  {alert.investigateTaskId ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => onOpenTask(alert.investigateTaskId!)}
+                    >
+                      查看排查线程
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={busyAction === `alert-ai-${alert.id}`}
+                      onClick={() => void handleInvestigateAlert(alert.id)}
+                    >
+                      <Sparkles size={12} />
+                      {busyAction === `alert-ai-${alert.id}` ? '启动中...' : 'AI 排查日志'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busyAction === `alert-rb-${alert.id}`}
+                    onClick={() => void handleRollbackAlert(alert.serviceId, alert.id)}
+                  >
+                    <RotateCcw size={12} /> 一键回滚
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    title="忽略并关闭此告警"
+                    onClick={() => void window.agenti.dismissServiceAlert(alert.id)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+
           {/* Hero Greeting + Floating Glass Chat Composer */}
           <div className="agent-hero">
             <div className="agent-hero-emblem" aria-hidden="true">
@@ -264,6 +393,42 @@ export function AgentHomeView({
               直接用自然语言下达指令，我会自主读取缺陷、分析代码依赖、构建发版并在关键节点向你汇报。
             </p>
           </div>
+
+          {/* D. Compact Pre-Dispatch MCP Connectivity Banner (only when disconnected) */}
+          {selectedAgent &&
+            selectedAgentMcpStatus &&
+            (!status.mcpListening || !selectedAgentMcpStatus.registered) && (
+              <div className="mcp-preflight-bar">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                  <Plug size={14} style={{ color: 'var(--warn)', flexShrink: 0 }} />
+                  <span style={{ fontSize: 12.25, color: 'var(--text-secondary)' }}>
+                    {!status.mcpListening
+                      ? '本地 MCP Server 未启动，执行器暂无法调用 20 个安全交付工具。'
+                      : `当前执行器「${selectedAgent.name}」尚未接通 Agenti MCP（20 个交付工具）。`}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  {status.mcpListening && selectedAgentMcpStatus.canAutoRegister ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={busyAction === 'mcp-connect'}
+                      onClick={() => void handleAutoConnectMcp()}
+                    >
+                      {busyAction === 'mcp-connect' ? '接通中...' : '一键接通 MCP'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => (onOpenSettings ? onOpenSettings('policy') : onOpenSetup())}
+                    >
+                      前往接入
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
           <div className="composer-box agent-home-composer">
             <textarea
@@ -363,6 +528,53 @@ export function AgentHomeView({
               );
             })}
           </div>
+
+          {/* C. Auto-Extracted Memory Suggestions Dock */}
+          {memorySuggestions.length > 0 && (
+            <div className="card" style={{ marginTop: 2 }}>
+              <div className="card-header" style={{ marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                  <Brain size={15} style={{ color: 'var(--accent-text)' }} />
+                  <h3 className="card-title">Agent 学到了 {memorySuggestions.length} 条新习惯</h3>
+                </div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenSetup}>
+                  管理记忆 <ArrowRight size={12} />
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                {memorySuggestions.slice(0, 3).map((sug) => (
+                  <div key={sug.id} className="memory-suggestion-row">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: 12.75, fontWeight: 550 }}>{sug.rule}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                        {sug.reason}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={async () => {
+                          const res = await window.agenti.acceptMemorySuggestion(sug.id);
+                          if (res.ok) setNotice({ tone: 'success', text: '已采纳并写入 Agent 长期记忆' });
+                        }}
+                      >
+                        <Check size={12} /> 采纳
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        title="忽略"
+                        onClick={() => void window.agenti.dismissMemorySuggestion(sug.id)}
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* First-run Zero-Form Quick Start */}
           {isBlankWorkspace && (

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { McpClientRegistrationStatus } from '../../shared/types';
+import type { AgentConfig, AgentMcpCheckResult, McpClientRegistrationStatus } from '../../shared/types';
 
 export function getInstalledBridgeDir(): string {
   return path.join(os.homedir(), '.agenti', 'mcp');
@@ -111,11 +111,44 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
     }
   };
 
+  const checkT3HasAgenti = (): { registered: boolean; configPath?: string } => {
+    const candidates = [
+      path.join(home, '.t3', 'userdata', 'settings.json'),
+      path.join(home, '.t3', 'mcp.json'),
+      path.join(home, '.t3', 'settings.json'),
+    ];
+    for (const filePath of candidates) {
+      try {
+        if (!fs.existsSync(filePath)) continue;
+        const text = fs.readFileSync(filePath, 'utf8');
+        if (/"agenti"\s*:/.test(text) && /agenti-mcp\.mjs/i.test(text)) {
+          return { registered: true, configPath: filePath };
+        }
+        const raw = JSON.parse(text);
+        if (raw?.mcpServers?.agenti || raw?.mcp?.servers?.agenti) {
+          return { registered: true, configPath: filePath };
+        }
+        if (Array.isArray(raw?.mcpServers)) {
+          const hit = raw.mcpServers.some(
+            (s: any) =>
+              String(s?.name || s?.id || '').toLowerCase() === 'agenti' ||
+              JSON.stringify(s || '').includes('agenti-mcp.mjs'),
+          );
+          if (hit) return { registered: true, configPath: filePath };
+        }
+      } catch {
+        // ignore parse errors
+      }
+    }
+    return { registered: false, configPath: candidates[0] };
+  };
+
   const claudeConfig = path.join(home, '.claude.json');
   const codexConfig = path.join(home, '.codex', 'config.toml');
   const agyConfig = path.join(home, '.gemini', 'antigravity', 'mcp_config.json');
   const cursorConfig = path.join(home, '.cursor', 'mcp.json');
   const codebuddyConfig = path.join(home, '.codebuddy', 'mcp.json');
+  const t3Check = checkT3HasAgenti();
 
   return [
     {
@@ -139,10 +172,13 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
     {
       client: 't3',
       label: 'T3 Code',
-      registered: false,
+      configPath: t3Check.configPath,
+      registered: t3Check.registered,
       installed: fs.existsSync(path.join(home, '.t3')),
       snippet: jsonSnippet,
-      note: '在 T3 Code 设置或通过 t3_mcp_server_update 注册 stdio MCP Server',
+      note: t3Check.registered
+        ? '已检测到 T3 Code 中注册了 Agenti MCP Server'
+        : '在 T3 Code 设置或通过 t3_mcp_server_update 注册 stdio MCP Server',
     },
     {
       client: 'antigravity',
@@ -252,4 +288,98 @@ export function registerMcpClientConfig(
       statuses: inspectMcpClientRegistrations(bridgeScriptPath),
     };
   }
+}
+
+/**
+ * Pre-dispatch MCP connectivity verifier & auto-registrar for an AgentConfig.
+ * Ensures supported local engines (Codex / Antigravity / CodeBuddy / Claude) can
+ * actually invoke Agenti's MCP tools before a task starts.
+ */
+export function verifyOrAutoRegisterAgentMcp(params: {
+  agent: AgentConfig;
+  bridgeScriptPath: string;
+  mcpServerListening: boolean;
+  autoRegister?: boolean;
+}): AgentMcpCheckResult {
+  const { agent, bridgeScriptPath, mcpServerListening, autoRegister = false } = params;
+
+  if (agent.kind === 'custom') {
+    return {
+      agentId: agent.id,
+      kind: agent.kind,
+      mcpServerListening,
+      registered: false,
+      canAutoRegister: false,
+      message: '自定义 CLI 需自行配置 stdio MCP 桥接',
+    };
+  }
+
+  if (agent.kind === 'claude') {
+    return {
+      agentId: agent.id,
+      kind: agent.kind,
+      mcpServerListening,
+      registered: true,
+      canAutoRegister: true,
+      message: mcpServerListening
+        ? 'Claude Code 将在启动时自动注入 --mcp-config，MCP 工具已就绪'
+        : '本地 MCP Server 未启动，请先在「设置 → 门禁与 MCP」开启',
+    };
+  }
+
+  const statuses = inspectMcpClientRegistrations(bridgeScriptPath);
+  const status = statuses.find((s) => s.client === agent.kind);
+  const canAutoRegister = agent.kind === 'codex' || agent.kind === 'antigravity' || agent.kind === 'codebuddy';
+
+  if (status?.registered) {
+    return {
+      agentId: agent.id,
+      kind: agent.kind,
+      mcpServerListening,
+      registered: true,
+      canAutoRegister,
+      configPath: status.configPath,
+      message: mcpServerListening
+        ? `${agent.name} 已接通 Agenti 本地 MCP 工具`
+        : `${agent.name} 已写入 MCP 配置，但本地 MCP Server 当前未开启`,
+    };
+  }
+
+  if (canAutoRegister && autoRegister && bridgeScriptPath) {
+    const res = registerMcpClientConfig(agent.kind, bridgeScriptPath);
+    if (res.ok) {
+      return {
+        agentId: agent.id,
+        kind: agent.kind,
+        mcpServerListening,
+        registered: true,
+        autoRegistered: true,
+        canAutoRegister,
+        configPath: status?.configPath,
+        message: `已自动为 ${agent.name} 接通 Agenti MCP（${status?.configPath || '本机配置'}）`,
+      };
+    }
+    return {
+      agentId: agent.id,
+      kind: agent.kind,
+      mcpServerListening,
+      registered: false,
+      canAutoRegister,
+      configPath: status?.configPath,
+      message: res.message,
+    };
+  }
+
+  return {
+    agentId: agent.id,
+    kind: agent.kind,
+    mcpServerListening,
+    registered: false,
+    canAutoRegister,
+    configPath: status?.configPath,
+    message:
+      agent.kind === 't3'
+        ? 'T3 Code 尚未检测到 Agenti MCP 配置，请复制配置片段注册（或使用 t3_mcp_server_update）以解锁 20 个工具'
+        : `${agent.name} 尚未注册 Agenti MCP，点击「一键接通」即可自动写入`,
+  };
 }

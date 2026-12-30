@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Play, ShieldAlert, X, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Play, RotateCcw, ShieldAlert, Sparkles, X, XCircle } from 'lucide-react';
 import type { ResolvedTheme, ToastPayload } from '../../shared/types';
 import { StatusPill } from '../components/UiPrimitives';
 
@@ -38,7 +38,8 @@ export function ToastApp() {
           borderLeft:
             payload.kind === 'approval'
               ? '3px solid var(--warn)'
-              : payload.kind === 'task' && payload.taskEvent?.status === 'failed'
+              : payload.kind === 'service_alert' ||
+                  (payload.kind === 'task' && payload.taskEvent?.status === 'failed')
                 ? '3px solid var(--danger-solid)'
                 : undefined,
         }}
@@ -53,7 +54,8 @@ export function ToastApp() {
             background:
               payload.kind === 'approval'
                 ? 'var(--warn-soft)'
-                : payload.kind === 'task' && payload.taskEvent?.status === 'failed'
+                : payload.kind === 'service_alert' ||
+                    (payload.kind === 'task' && payload.taskEvent?.status === 'failed')
                   ? 'var(--danger-soft)'
                   : 'var(--glass-sidebar)',
           }}
@@ -61,6 +63,8 @@ export function ToastApp() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             {payload.kind === 'approval' ? (
               <ShieldAlert size={16} style={{ color: 'var(--warn)', flexShrink: 0 }} />
+            ) : payload.kind === 'service_alert' ? (
+              <AlertTriangle size={16} style={{ color: 'var(--danger-solid)', flexShrink: 0 }} />
             ) : (
               <CheckCircle2 size={16} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
             )}
@@ -151,6 +155,60 @@ export function ToastApp() {
                   onClick={() => window.agenti.toastOpenTask(payload.taskEvent!.taskId)}
                 >
                   打开对话线程
+                </button>
+              </div>
+            </div>
+          )}
+
+          {payload.kind === 'service_alert' && payload.serviceAlertEvent && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontWeight: 650 }}>
+                {payload.serviceAlertEvent.serviceName}（
+                {payload.serviceAlertEvent.status === 'stopped' ? '已停止' : '状态异常'}）
+              </div>
+              <div style={{ color: 'var(--text-secondary)' }}>{payload.serviceAlertEvent.summary}</div>
+              {payload.serviceAlertEvent.errorHighlight && (
+                <pre
+                  className="mono"
+                  style={{
+                    margin: 0,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    background: 'var(--bg-terminal)',
+                    border: '1px solid var(--danger-border)',
+                    color: 'var(--danger)',
+                    fontSize: 11,
+                    lineHeight: 1.45,
+                    maxHeight: 84,
+                    overflow: 'auto',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-all',
+                  }}
+                >
+                  {payload.serviceAlertEvent.errorHighlight}
+                </pre>
+              )}
+              <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    void window.agenti.toastRollbackServiceAlert(
+                      payload.serviceAlertEvent!.serviceId,
+                      payload.serviceAlertEvent!.alertId,
+                    )
+                  }
+                >
+                  <RotateCcw size={12} /> 一键回滚
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() =>
+                    void window.agenti.toastInvestigateServiceAlert(payload.serviceAlertEvent!.alertId)
+                  }
+                >
+                  <Sparkles size={12} /> AI 排查日志
                 </button>
               </div>
             </div>

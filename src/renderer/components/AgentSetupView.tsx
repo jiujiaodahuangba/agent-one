@@ -1,31 +1,36 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   BookOpen,
   Boxes,
+  Brain,
   Bug,
   Check,
   Download,
   FolderSearch,
   KeyRound,
   Link2,
+  Plug,
   Rocket,
   Save,
   Server,
   Settings,
   ShieldCheck,
   Sparkles,
+  X,
   Zap,
 } from 'lucide-react';
 import { formatStackLabel } from '../../shared/formatters';
 import { parseSourceFromUrl } from '../../shared/sourceParser';
 import type {
+  AgentAutonomySettings,
   AgentHealthStatus,
   AgentiSnapshot,
   AppConfig,
   AutonomyLevel,
 } from '../../shared/types';
 import type { SettingsSection } from './AppSettingsView';
-import { NoticeBanner, StatusPill } from './UiPrimitives';
+import { NoticeBanner, SettingsList, SettingsRow, StatusPill, ToggleSwitch } from './UiPrimitives';
 
 export function AgentSetupView({
   snapshot,
@@ -38,7 +43,43 @@ export function AgentSetupView({
   onSaveConfig: (next: AppConfig) => Promise<boolean>;
   onOpenSettings: (section?: SettingsSection) => void;
 }) {
-  const { config, status } = snapshot;
+  const { config, status, memorySuggestions = [] } = snapshot;
+
+  const autonomy: AgentAutonomySettings = config.autonomy || {
+    autoTriageNewIssues: false,
+    autoWatchServices: false,
+    serviceWatchIntervalMinutes: 5,
+    autoExtractMemory: true,
+    autoVerifyMcpOnDispatch: true,
+  };
+
+  const updateAutonomy = async (patch: Partial<AgentAutonomySettings>, successMsg: string) => {
+    const ok = await onSaveConfig({
+      ...config,
+      autonomy: { ...autonomy, ...patch },
+    });
+    if (ok) setNotice({ tone: 'success', text: successMsg });
+  };
+
+  const handleWatchServicesNow = async () => {
+    setBusy('watch');
+    try {
+      const res = await window.agenti.runServiceWatchNow();
+      if (!res.ok) {
+        setNotice({ tone: 'error', text: res.error || '服务巡检失败' });
+      } else {
+        setNotice({
+          tone: res.alertCount > 0 ? 'warn' : 'success',
+          text:
+            res.alertCount > 0
+              ? `巡检完成（共 ${res.checked} 个服务）：发现 ${res.alertCount} 个服务异常，已拉取日志并推送告警`
+              : `巡检完成（共 ${res.checked} 个服务）：全部服务运行正常`,
+        });
+      }
+    } finally {
+      setBusy('');
+    }
+  };
 
   const [memoryDraft, setMemoryDraft] = useState(config.agentMemory || '');
   const [memoryDirty, setMemoryDirty] = useState(false);
@@ -264,6 +305,88 @@ export function AgentSetupView({
               <p>自动修复、构建发版到测试环境、验证日志并回写缺陷流转（高危门禁仍默认保护）。</p>
             </button>
           </div>
+
+          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border-subtle)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 650, color: 'var(--text-secondary)' }}>
+                主动自治引擎（A / B / C / D）
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={busy === 'watch'}
+                onClick={() => void handleWatchServicesNow()}
+              >
+                <Activity size={12} /> {busy === 'watch' ? '巡检中...' : '立即巡检服务'}
+              </button>
+            </div>
+            <SettingsList grid>
+              <SettingsRow
+                icon={<Sparkles size={14} />}
+                title="新缺陷自动分诊接单"
+                description="同步到新缺陷时自动匹配服务与风险：清晰则自动修，模糊或高危自动降级为只读研判"
+                control={
+                  <ToggleSwitch
+                    checked={autonomy.autoTriageNewIssues}
+                    onChange={(v) =>
+                      void updateAutonomy(
+                        { autoTriageNewIssues: v },
+                        v ? '已开启新缺陷自动分诊接单' : '已关闭新缺陷自动分诊',
+                      )
+                    }
+                  />
+                }
+              />
+              <SettingsRow
+                icon={<Activity size={14} />}
+                title={`服务健康主动巡检（每 ${autonomy.serviceWatchIntervalMinutes || 5} 分钟）`}
+                description="后台定时检测远端服务状态，发现停止或异常时自动拉取日志并在首页推送处置建议"
+                control={
+                  <ToggleSwitch
+                    checked={autonomy.autoWatchServices}
+                    onChange={(v) =>
+                      void updateAutonomy(
+                        { autoWatchServices: v },
+                        v ? '已开启后台服务健康主动巡检' : '已关闭后台服务健康巡检',
+                      )
+                    }
+                  />
+                }
+              />
+              <SettingsRow
+                icon={<Brain size={14} />}
+                title="对话与审批自动提炼记忆"
+                description="你在对话纠偏或审批备注里提到的长期习惯，会自动生成记忆建议卡供一键采纳"
+                control={
+                  <ToggleSwitch
+                    checked={autonomy.autoExtractMemory}
+                    onChange={(v) =>
+                      void updateAutonomy(
+                        { autoExtractMemory: v },
+                        v ? '已开启对话自动提炼记忆' : '已关闭自动提炼记忆',
+                      )
+                    }
+                  />
+                }
+              />
+              <SettingsRow
+                icon={<Plug size={14} />}
+                title="派发前自动校验并接通 MCP"
+                description="启动任务前校验执行器 MCP 连通性，对支持自动写入的引擎自动补齐 20 个安全工具"
+                control={
+                  <ToggleSwitch
+                    checked={autonomy.autoVerifyMcpOnDispatch}
+                    onChange={(v) =>
+                      void updateAutonomy(
+                        { autoVerifyMcpOnDispatch: v },
+                        v ? '已开启派发前自动校验 MCP' : '已关闭派发前 MCP 校验',
+                      )
+                    }
+                  />
+                }
+              />
+            </SettingsList>
+          </div>
         </div>
 
         {/* Card 2: Keys & Auto-Discovered Projects */}
@@ -440,6 +563,43 @@ export function AgentSetupView({
               <Save size={12} /> {busy === 'memory' ? '保存中...' : '保存记忆'}
             </button>
           </div>
+          {memorySuggestions.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+              <div style={{ fontSize: 11.75, fontWeight: 600, color: 'var(--accent-text)' }}>
+                待确认的自动提炼记忆 ({memorySuggestions.length})
+              </div>
+              {memorySuggestions.map((sug) => (
+                <div key={sug.id} className="memory-suggestion-row">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 550 }}>{sug.rule}</div>
+                    <div style={{ fontSize: 11.25, color: 'var(--text-muted)' }}>{sug.reason}</div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={async () => {
+                        const res = await window.agenti.acceptMemorySuggestion(sug.id);
+                        if (res.ok) {
+                          setMemoryDirty(false);
+                          setNotice({ tone: 'success', text: '已采纳并追加至长期记忆' });
+                        }
+                      }}
+                    >
+                      <Check size={12} /> 采纳
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => void window.agenti.dismissMemorySuggestion(sug.id)}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           <textarea
             className="textarea"
             style={{ minHeight: 110 }}

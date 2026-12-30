@@ -18,14 +18,17 @@ import type {
   IssueUserOption,
   LegacyMigrationSummary,
   LogEntry,
+  MemorySuggestion,
   ParkedIssueInfo,
   ProjectEnvProfile,
   RoleAssigneeEntry,
   ServerConnectionConfig,
+  ServiceAlertRecord,
   TaskDeploymentRecord,
   WorkflowPreferences,
 } from '../shared/types';
 import { discoverLegacyConfigFiles, migrateLegacyConfigs } from './legacyMigrator';
+import { appendRuleToAgentMemory, isDuplicateMemoryRule } from './memoryExtractor';
 
 const ENC_PREFIX = 'enc:v1:';
 
@@ -94,6 +97,14 @@ export function createDefaultConfig(): AppConfig {
     services: [],
     rules: [],
     environments: [],
+    agentMemory: '',
+    autonomy: {
+      autoTriageNewIssues: false,
+      autoWatchServices: false,
+      serviceWatchIntervalMinutes: 5,
+      autoExtractMemory: true,
+      autoVerifyMcpOnDispatch: true,
+    },
     policy: {
       allowAutonomousExecution: false,
       defaultAutonomyLevel: 'approve-before-release',
@@ -214,6 +225,8 @@ interface PersistedData {
   tasks: DeliveryTask[];
   approvals: ApprovalRecord[];
   recentDeployments: TaskDeploymentRecord[];
+  serviceAlerts: ServiceAlertRecord[];
+  memorySuggestions: MemorySuggestion[];
   logs: LogEntry[];
 }
 
@@ -244,6 +257,8 @@ export class AppStore {
       services: Array.isArray(raw.services) ? raw.services : def.services,
       rules: Array.isArray(raw.rules) ? raw.rules : def.rules,
       environments: Array.isArray(raw.environments) ? raw.environments.map(decryptEnvProfile) : def.environments,
+      agentMemory: typeof raw.agentMemory === 'string' ? raw.agentMemory : def.agentMemory,
+      autonomy: { ...def.autonomy, ...(raw.autonomy || {}) },
       policy: {
         ...def.policy,
         ...(raw.policy || {}),
@@ -282,6 +297,8 @@ export class AppStore {
           tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
           approvals: Array.isArray(parsed.approvals) ? parsed.approvals : [],
           recentDeployments: Array.isArray(parsed.recentDeployments) ? parsed.recentDeployments.slice(0, 100) : [],
+          serviceAlerts: Array.isArray(parsed.serviceAlerts) ? parsed.serviceAlerts.slice(0, 50) : [],
+          memorySuggestions: Array.isArray(parsed.memorySuggestions) ? parsed.memorySuggestions.slice(0, 20) : [],
           logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 300) : [],
         };
       }
@@ -298,6 +315,8 @@ export class AppStore {
       tasks: [],
       approvals: [],
       recentDeployments: [],
+      serviceAlerts: [],
+      memorySuggestions: [],
       logs: [],
     };
   }
@@ -703,6 +722,115 @@ export class AppStore {
       this.data.recentDeployments = this.data.recentDeployments.slice(0, 100);
     }
     this.persist();
+  }
+
+  // ---- Service Health Alerts (B) ----
+  getServiceAlerts(): ServiceAlertRecord[] {
+    return this.data.serviceAlerts;
+  }
+
+  getServiceAlert(alertId: string): ServiceAlertRecord | undefined {
+    return this.data.serviceAlerts.find((a) => a.id === alertId);
+  }
+
+  upsertServiceAlert(record: ServiceAlertRecord): void {
+    const idx = this.data.serviceAlerts.findIndex((a) => a.id === record.id);
+    if (idx >= 0) {
+      this.data.serviceAlerts[idx] = record;
+    } else {
+      this.data.serviceAlerts.unshift(record);
+    }
+    if (this.data.serviceAlerts.length > 50) {
+      this.data.serviceAlerts = this.data.serviceAlerts.slice(0, 50);
+    }
+    this.persist();
+  }
+
+  dismissServiceAlert(alertId: string): boolean {
+    const item = this.data.serviceAlerts.find((a) => a.id === alertId);
+    if (!item) return false;
+    item.acknowledged = true;
+    item.updatedAt = new Date().toISOString();
+    this.persist();
+    return true;
+  }
+
+  markServiceRecovered(serviceId: string): boolean {
+    let changed = false;
+    const nowIso = new Date().toISOString();
+    for (const item of this.data.serviceAlerts) {
+      if (item.serviceId === serviceId && !item.acknowledged && !item.recoveredAt) {
+        item.acknowledged = true;
+        item.recoveredAt = nowIso;
+        item.updatedAt = nowIso;
+        changed = true;
+      }
+    }
+    if (changed) this.persist();
+    return changed;
+  }
+
+  // ---- Auto-Extracted Memory Suggestions (C) ----
+  getMemorySuggestions(): MemorySuggestion[] {
+    return this.data.memorySuggestions;
+  }
+
+  addMemorySuggestion(params: {
+    rule: string;
+    category: MemorySuggestion['category'];
+    reason: string;
+    sourceTaskId?: string;
+    applyImmediately?: boolean;
+  }): { applied: boolean; suggestion?: MemorySuggestion; duplicate?: boolean } {
+    const cleanRule = (params.rule || '').trim().replace(/^[-*•]\s*/, '');
+    const existingRules = this.data.memorySuggestions.map((s) => s.rule);
+    if (isDuplicateMemoryRule(cleanRule, this.data.config.agentMemory || '', existingRules)) {
+      return { applied: false, duplicate: true };
+    }
+
+    if (params.applyImmediately) {
+      this.data.config = {
+        ...this.data.config,
+        agentMemory: appendRuleToAgentMemory(this.data.config.agentMemory, cleanRule),
+      };
+      this.persist();
+      return { applied: true };
+    }
+
+    const suggestion: MemorySuggestion = {
+      id: `mem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      rule: cleanRule,
+      category: params.category || 'general',
+      reason: params.reason || '从对话上下文自动提炼',
+      sourceTaskId: params.sourceTaskId,
+      createdAt: new Date().toISOString(),
+    };
+    this.data.memorySuggestions.unshift(suggestion);
+    if (this.data.memorySuggestions.length > 12) {
+      this.data.memorySuggestions = this.data.memorySuggestions.slice(0, 12);
+    }
+    this.persist();
+    return { applied: false, suggestion };
+  }
+
+  acceptMemorySuggestion(suggestionId: string): boolean {
+    const idx = this.data.memorySuggestions.findIndex((s) => s.id === suggestionId);
+    if (idx < 0) return false;
+    const [picked] = this.data.memorySuggestions.splice(idx, 1);
+    this.data.config = {
+      ...this.data.config,
+      agentMemory: appendRuleToAgentMemory(this.data.config.agentMemory, picked.rule),
+    };
+    this.persist();
+    return true;
+  }
+
+  dismissMemorySuggestion(suggestionId: string): boolean {
+    const before = this.data.memorySuggestions.length;
+    this.data.memorySuggestions = this.data.memorySuggestions.filter((s) => s.id !== suggestionId);
+    if (this.data.memorySuggestions.length === before) return false;
+    this.persist();
+    return true;
   }
 
   // ---- Logs ----

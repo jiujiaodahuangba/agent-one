@@ -68,6 +68,12 @@ const api: AgentiApi = {
   },
   getMcpRegistrationStatus: () => ipcRenderer.invoke('agenti:getMcpRegistrationStatus'),
   registerMcpClient: (client) => ipcRenderer.invoke('agenti:registerMcpClient', client),
+  verifyAgentMcp: (agentId, options) => ipcRenderer.invoke('agenti:verifyAgentMcp', agentId, options),
+  runServiceWatchNow: () => ipcRenderer.invoke('agenti:runServiceWatchNow'),
+  investigateServiceAlert: (alertId) => ipcRenderer.invoke('agenti:investigateServiceAlert', alertId),
+  dismissServiceAlert: (alertId) => ipcRenderer.invoke('agenti:dismissServiceAlert', alertId),
+  acceptMemorySuggestion: (suggestionId) => ipcRenderer.invoke('agenti:acceptMemorySuggestion', suggestionId),
+  dismissMemorySuggestion: (suggestionId) => ipcRenderer.invoke('agenti:dismissMemorySuggestion', suggestionId),
   openPath: (targetPath) => ipcRenderer.invoke('agenti:openPath', targetPath),
   openExternal: (url) => ipcRenderer.invoke('agenti:openExternal', url),
   selectFolder: () => ipcRenderer.invoke('agenti:selectFolder'),
@@ -109,6 +115,10 @@ const api: AgentiApi = {
   toastParkIssue: (issueKey) => ipcRenderer.invoke('agenti:toastParkIssue', issueKey),
   toastApproveRequest: (approvalId) => ipcRenderer.invoke('agenti:toastApproveRequest', approvalId),
   toastRejectRequest: (approvalId) => ipcRenderer.invoke('agenti:toastRejectRequest', approvalId),
+  toastInvestigateServiceAlert: (alertId) =>
+    ipcRenderer.invoke('agenti:toastInvestigateServiceAlert', alertId),
+  toastRollbackServiceAlert: (serviceId, alertId) =>
+    ipcRenderer.invoke('agenti:toastRollbackServiceAlert', serviceId, alertId),
 };
 
 contextBridge.exposeInMainWorld('agenti', api);

@@ -571,6 +571,7 @@ export function App() {
                 setActiveTab('inbox');
               }}
               onOpenSetup={() => setActiveTab('setup')}
+              onOpenSettings={openSettings}
             />
           )}
           {activeTab === 'inbox' && (
@@ -638,6 +639,7 @@ export function App() {
                 setActiveTab('inbox');
               }}
               onOpenSetup={() => setActiveTab('setup')}
+              onOpenSettings={openSettings}
             />
           )}
         </main>

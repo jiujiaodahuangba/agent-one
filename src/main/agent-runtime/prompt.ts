@@ -154,7 +154,7 @@ export function buildDeliveryPrompt(params: BuildDeliveryPromptParams): string {
     `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`)`,
     `- 闭环策略级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
     `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'} | 按分工转派=${gates.allowAutoAssignByRole ? '允许' : '需审批'}`,
-    `- **内置本地 MCP 工具**：可直接使用 \`agent_get_context\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_logs\` / \`issue_resolve\` / \`issue_assign\` / \`agent_request_approval\`。调用上述工具时请一并传入 \`taskId: "${taskId}"\` 确保状态卡片与审批精准绑定当前线程（若工具返回 \`waiting_approval\`，请立即汇总进展并结束本轮等待人工审批恢复）。`,
+    `- **内置本地 MCP 工具**：可直接使用 \`agent_get_context\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_logs\` / \`issue_resolve\` / \`issue_assign\` / \`agent_request_approval\` / \`agent_save_memory\`。调用上述工具时请一并传入 \`taskId: "${taskId}"\` 确保状态卡片与审批精准绑定当前线程（若工具返回 \`waiting_approval\`，请立即汇总进展并结束本轮等待人工审批恢复；若在对话中被用户纠正偏好或发现可复用的项目构建/分工规律，可调用 \`agent_save_memory\` 沉淀记忆）。`,
     '',
     '## 缺陷 / 任务详情',
     `- 来源: ${issue.sourceName} (${issue.sourceKind})`,
@@ -280,7 +280,7 @@ export function buildFreeformAgentPrompt(params: BuildFreeformPromptParams): str
     `- Task ID: \`${taskId}\``,
     `- 工作模式: **${formatModeShortLabel(mode)}** (\`${mode}\`) | 放权级别: **${formatAutonomyLabel(autonomyLevel)}** (\`${autonomyLevel}\`)`,
     `- 安全门禁: SQL/配置审批=${gates.requireApprovalOnSqlOrConfig ? '开启' : '关闭'} | 多服务策略=${gates.multiServiceMode} | 自动标记解决=${gates.allowAutoResolve ? '允许' : '需审批'}`,
-    `- 你可以直接调用内置 Agenti MCP 工具完成全链路操作：\`issue_list\` / \`issue_get_detail\` / \`issue_resolve\` / \`issue_assign\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_inspect\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_status\` / \`deploy_logs\` / \`deploy_rollback\` / \`agent_request_approval\`。调用时请传入 \`taskId: "${taskId}"\`。若工具返回 \`waiting_approval\`，请汇总当前方案并结束本轮等待用户审批恢复。`,
+    `- 你可以直接调用内置 Agenti MCP 工具完成全链路操作：\`issue_list\` / \`issue_detail\` / \`issue_resolve\` / \`issue_assign\` / \`workspace_detect_impact\` / \`workspace_commit_push\` / \`deploy_inspect\` / \`deploy_dry_run\` / \`deploy_run\` / \`deploy_status\` / \`deploy_logs\` / \`deploy_rollback\` / \`agent_request_approval\` / \`agent_save_memory\`。调用时请传入 \`taskId: "${taskId}"\`。若工具返回 \`waiting_approval\`，请汇总当前方案并结束本轮等待用户审批恢复；若用户表达了长期工作偏好，可调用 \`agent_save_memory\` 沉淀记忆。`,
   ];
 
   if (services.length > 0) {

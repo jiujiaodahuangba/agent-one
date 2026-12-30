@@ -7,6 +7,7 @@ import { resolveEffectiveGates, shouldAutoTriggerRule } from '../shared/policy';
 import { resolveEffectivePromptTemplate } from '../shared/promptDefaults';
 import type {
   AgentConfig,
+  AgentMcpCheckResult,
   AgentiSnapshot,
   ApprovalRecord,
   AutonomyLevel,
@@ -29,6 +30,7 @@ import type {
   MonitorStatus,
   RoutePolicyRule,
   ServerConnectionConfig,
+  ServiceAlertRecord,
   ServiceAsset,
   ServiceInspectResult,
   ServiceRuntimeStatus,
@@ -38,8 +40,15 @@ import type {
 } from '../shared/types';
 import {
   getInstalledBridgeScriptPath,
+  inspectMcpClientRegistrations,
   syncBridgeToStableUserDir,
+  verifyOrAutoRegisterAgentMcp,
 } from './agent-runtime/mcpRegistrar';
+import {
+  extractErrorHighlightFromLogs,
+  extractMemoryCandidatesFromText,
+} from './memoryExtractor';
+import { triageIncomingIssue } from './triageEngine';
 import {
   buildApprovalResumeMessage,
   buildDeliveryPrompt,
@@ -79,6 +88,7 @@ export interface OrchestratorCallbacks {
   onApprovalRequested?: (approval: ApprovalRecord) => void;
   onTaskFinished?: (task: DeliveryTask) => void;
   onDeployLog?: (payload: DeployStreamLogPayload) => void;
+  onServiceAlert?: (alert: ServiceAlertRecord) => void;
 }
 
 export class AgentiOrchestrator {
@@ -89,6 +99,9 @@ export class AgentiOrchestrator {
   readonly mcpServer: AgentiMcpServer;
 
   private timer: NodeJS.Timeout | null = null;
+  private serviceWatchTimer: NodeJS.Timeout | null = null;
+  private watchingServices = false;
+  private lastAlertNotifiedAt = new Map<string, number>();
   private parkedTimer: NodeJS.Timeout | null = null;
   private t3Watchers = new Map<string, NodeJS.Timeout>();
   private checking = false;
@@ -164,6 +177,12 @@ export class AgentiOrchestrator {
     } else {
       this.stopMonitorTimer();
     }
+
+    if (cfg.autonomy?.autoWatchServices) {
+      this.startServiceWatchTimer();
+    } else {
+      this.stopServiceWatchTimer();
+    }
   }
 
   private checkExpiredParkedIssues(notify = true): void {
@@ -207,6 +226,7 @@ export class AgentiOrchestrator {
 
   async shutdown(): Promise<void> {
     this.stopMonitorTimer();
+    this.stopServiceWatchTimer();
     if (this.parkedTimer) {
       clearInterval(this.parkedTimer);
       this.parkedTimer = null;
@@ -253,6 +273,9 @@ export class AgentiOrchestrator {
       tasks: this.store.getTasks(),
       approvals: this.policyGate.listApprovals(),
       recentDeployments: this.store.getRecentDeployments(),
+      serviceAlerts: this.store.getServiceAlerts(),
+      memorySuggestions: this.store.getMemorySuggestions(),
+      mcpClientStatuses: inspectMcpClientRegistrations(this.bridgeScriptPath),
       logs: this.store.getLogs(),
       status: this.getStatus(),
     };
@@ -344,12 +367,16 @@ export class AgentiOrchestrator {
           if (!isBaselined) {
             this.store.markSourceBaselined(source.id);
           } else {
+            let autoDispatchedInPoll = 0;
             for (const item of fresh) {
               if (this.store.isIssueParked(item.key)) continue;
               const prev = prevMap.get(item.key);
               if (!prev) {
                 events.push({ type: 'added', issue: item });
-                void this.handleNewIssueAutoTrigger(item);
+                if (autoDispatchedInPoll < 3) {
+                  autoDispatchedInPoll += 1;
+                  void this.handleNewIssueAutoTrigger(item);
+                }
               } else if (prev.status !== item.status) {
                 events.push({
                   type: 'status-changed',
@@ -413,11 +440,296 @@ export class AgentiOrchestrator {
   private async handleNewIssueAutoTrigger(issue: IssueItem): Promise<void> {
     if (!isIssueOpen(issue) || this.store.isIssueParked(issue.key)) return;
     const cfg = this.store.getConfig();
-    const rule = this.matchRuleForIssue(issue);
-    if (!shouldAutoTriggerRule(cfg.policy.allowAutonomousExecution, rule)) return;
     const existingTask = this.store.getTasks().find((t) => t.issueKey === issue.key);
     if (existingTask && existingTask.status !== 'failed') return;
-    await this.dispatchIssue({ issueKey: issue.key, ruleId: rule!.id });
+
+    const decision = triageIncomingIssue(issue, cfg);
+    if (!decision.shouldDispatch) return;
+
+    this.store.addLog(
+      'info',
+      'agent',
+      `自动分诊接单 #${issue.externalId}（置信度 ${decision.confidence}）：${decision.reason}`,
+    );
+
+    const res = await this.dispatchIssue({
+      issueKey: issue.key,
+      ruleId: decision.matchedRule?.id,
+      primaryServiceId: decision.matchedService?.id,
+      repoPath: decision.repoPath,
+      mode: decision.workMode,
+      autonomyLevel: decision.autonomyLevel,
+    });
+    if (res.ok && res.task) {
+      res.task.messages.unshift({
+        role: 'system',
+        text: `🤖 自动分诊接单（${decision.confidence === 'high' ? '高置信度' : decision.confidence === 'medium' ? '中置信度' : '初诊研判'}）：${decision.reason}`,
+        createdAt: new Date().toISOString(),
+      });
+      this.store.upsertTask(res.task);
+      this.emitState();
+    }
+  }
+
+  // ---- D. Pre-Dispatch MCP Connectivity Verifier ----
+  verifyAgentMcp(
+    agentId: string,
+    options?: { autoFix?: boolean },
+  ): AgentMcpCheckResult {
+    const cfg = this.store.getConfig();
+    const agent = cfg.agents.find((a) => a.id === agentId) || cfg.agents[0];
+    if (!agent) {
+      return {
+        agentId,
+        kind: 'custom',
+        mcpServerListening: this.mcpServer.isListening(),
+        registered: false,
+        canAutoRegister: false,
+        message: '未找到对应执行器配置',
+      };
+    }
+    const res = verifyOrAutoRegisterAgentMcp({
+      agent,
+      bridgeScriptPath: this.bridgeScriptPath,
+      mcpServerListening: this.mcpServer.isListening(),
+      autoRegister: Boolean(options?.autoFix),
+    });
+    if (res.autoRegistered) {
+      this.store.addLog('success', 'mcp', res.message);
+      this.emitState();
+    }
+    return res;
+  }
+
+  private applyPreDispatchMcpCheck(task: DeliveryTask, agent: AgentConfig): void {
+    const cfg = this.store.getConfig();
+    if (cfg.autonomy?.autoVerifyMcpOnDispatch === false) return;
+    const check = verifyOrAutoRegisterAgentMcp({
+      agent,
+      bridgeScriptPath: this.bridgeScriptPath,
+      mcpServerListening: this.mcpServer.isListening(),
+      autoRegister: Boolean(cfg.mcp.autoSyncBridge),
+    });
+    if (check.autoRegistered) {
+      this.store.addLog('success', 'mcp', check.message);
+      task.messages.push({
+        role: 'system',
+        text: `🔌 ${check.message}，本轮可直接调用 Agenti 20 个安全工具。`,
+        createdAt: new Date().toISOString(),
+      });
+    } else if (!check.registered || !check.mcpServerListening) {
+      task.messages.push({
+        role: 'system',
+        text: `⚠️ MCP 连通提醒：${check.message}`,
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  // ---- B. Proactive Service Health Watchdog ----
+  startServiceWatchTimer(): void {
+    this.stopServiceWatchTimer();
+    const cfg = this.store.getConfig();
+    const mins = Math.max(1, Number(cfg.autonomy?.serviceWatchIntervalMinutes) || 5);
+    this.serviceWatchTimer = setInterval(() => {
+      void this.runServiceWatchNow();
+    }, mins * 60_000);
+  }
+
+  stopServiceWatchTimer(): void {
+    if (this.serviceWatchTimer) {
+      clearInterval(this.serviceWatchTimer);
+      this.serviceWatchTimer = null;
+    }
+  }
+
+  async runServiceWatchNow(): Promise<{ ok: boolean; checked: number; alertCount: number; error?: string }> {
+    if (this.watchingServices) {
+      const openAlerts = this.store.getServiceAlerts().filter((a) => !a.acknowledged).length;
+      return { ok: true, checked: 0, alertCount: openAlerts };
+    }
+    const cfg = this.store.getConfig();
+    const targets = cfg.services.filter((s) => s.enabled !== false && Boolean(s.deploy));
+    if (targets.length === 0) {
+      return { ok: true, checked: 0, alertCount: 0 };
+    }
+
+    this.watchingServices = true;
+    let checked = 0;
+    try {
+      let cursor = 0;
+      const concurrency = Math.min(3, targets.length);
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const svc = targets[cursor++];
+          if (this.releaseEngine.isTargetBusy(svc)) continue;
+          try {
+            const st = await this.checkServiceStatus(svc);
+            checked += 1;
+            if (st.status === 'running') {
+              if (this.store.markServiceRecovered(svc.id)) {
+                this.store.addLog('success', 'monitor', `服务「${svc.name}」已恢复运行（${st.summary}）`);
+              }
+            } else if (st.status === 'stopped' || st.status === 'degraded') {
+              let tailLog = '';
+              let errorHighlight = '';
+              try {
+                tailLog = await this.fetchServiceLogs(svc, 80);
+                errorHighlight = extractErrorHighlightFromLogs(tailLog);
+              } catch {
+                // ignore log fetch error; still surface the outage alert
+              }
+              const nowIso = new Date().toISOString();
+              const existingOpen = this.store
+                .getServiceAlerts()
+                .find((a) => a.serviceId === svc.id && !a.acknowledged);
+              const alert: ServiceAlertRecord = existingOpen
+                ? {
+                    ...existingOpen,
+                    status: st.status,
+                    summary: st.summary,
+                    errorHighlight: errorHighlight || existingOpen.errorHighlight,
+                    tailLog: tailLog || existingOpen.tailLog,
+                    updatedAt: nowIso,
+                  }
+                : {
+                    id: `alert-${svc.id}-${Date.now().toString(36)}`,
+                    serviceId: svc.id,
+                    serviceName: svc.displayName || svc.name,
+                    stack: svc.stack,
+                    status: st.status,
+                    summary: st.summary,
+                    errorHighlight,
+                    tailLog,
+                    detectedAt: nowIso,
+                    updatedAt: nowIso,
+                    acknowledged: false,
+                  };
+              this.store.upsertServiceAlert(alert);
+              this.store.addLog(
+                'warn',
+                'monitor',
+                `巡检发现服务异常「${alert.serviceName}」(${alert.status})：${alert.summary}`,
+              );
+
+              const lastNotified = this.lastAlertNotifiedAt.get(svc.id) || 0;
+              if (Date.now() - lastNotified > 15 * 60_000) {
+                this.lastAlertNotifiedAt.set(svc.id, Date.now());
+                this.cb.onServiceAlert?.(alert);
+              }
+            }
+          } catch (err) {
+            this.store.addLog(
+              'warn',
+              'monitor',
+              `巡检服务「${svc.name}」失败：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      this.emitState();
+      const openAlerts = this.store.getServiceAlerts().filter((a) => !a.acknowledged).length;
+      return { ok: true, checked, alertCount: openAlerts };
+    } catch (err) {
+      return {
+        ok: false,
+        checked,
+        alertCount: this.store.getServiceAlerts().filter((a) => !a.acknowledged).length,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      this.watchingServices = false;
+    }
+  }
+
+  async investigateServiceAlert(
+    alertId: string,
+  ): Promise<{ ok: boolean; task?: DeliveryTask; error?: string }> {
+    const alert = this.store.getServiceAlert(alertId);
+    if (!alert) return { ok: false, error: `未找到异常告警: ${alertId}` };
+
+    const promptLines = [
+      `服务健康巡检发现线上/测试服务 **${alert.serviceName}** 异常（当前状态：\`${alert.status}\`）：`,
+      `- 状态摘要：${alert.summary}`,
+      alert.errorHighlight ? `- 关键报错摘录：\n\`\`\`\n${alert.errorHighlight}\n\`\`\`` : '',
+      alert.tailLog
+        ? `- 最近远端日志尾部：\n\`\`\`\n${alert.tailLog.slice(-2600)}\n\`\`\``
+        : '',
+      '',
+      '请结合本地对应仓库代码与远端日志（必要时可调 `deploy_status` / `deploy_logs` / `deploy_backups`）：',
+      '1. 快速定位导致服务异常或退出的根本原因；',
+      '2. 明确给出建议处置方案（是否需要修复代码重新发布、直接回滚最近稳定备份，还是调整配置/释放端口）；',
+      '3. 若需执行回滚或发版，请遵循当前放权策略与门禁执行。',
+    ].filter(Boolean);
+
+    const res = await this.startChatTask({
+      prompt: promptLines.join('\n'),
+      serviceId: alert.serviceId,
+      mode: 'analyze-only',
+    });
+    if (res.ok && res.task) {
+      alert.investigateTaskId = res.task.id;
+      alert.updatedAt = new Date().toISOString();
+      this.store.upsertServiceAlert(alert);
+      this.emitState();
+    }
+    return res;
+  }
+
+  dismissServiceAlert(alertId: string): { ok: boolean } {
+    const ok = this.store.dismissServiceAlert(alertId);
+    if (ok) this.emitState();
+    return { ok };
+  }
+
+  // ---- C. Auto-Extracted Memory Helpers ----
+  private captureMemoryFromUserInput(
+    text: string,
+    source: 'user_message' | 'approval_note',
+    taskId?: string,
+  ): void {
+    const cfg = this.store.getConfig();
+    if (cfg.autonomy?.autoExtractMemory === false) return;
+    const existingRules = this.store.getMemorySuggestions().map((s) => s.rule);
+    const candidates = extractMemoryCandidatesFromText(text, {
+      source,
+      existingMemory: cfg.agentMemory || '',
+      existingSuggestionRules: existingRules,
+    });
+    if (candidates.length === 0) return;
+
+    let added = 0;
+    for (const cand of candidates) {
+      const res = this.store.addMemorySuggestion({
+        rule: cand.rule,
+        category: cand.category,
+        reason: cand.reason,
+        sourceTaskId: taskId,
+        applyImmediately: false,
+      });
+      if (res.suggestion) added += 1;
+    }
+    if (added > 0) {
+      this.store.addLog('info', 'agent', `已从对话/审批中自动提炼 ${added} 条 Agent 记忆建议，待确认采纳`);
+      this.emitState();
+    }
+  }
+
+  acceptMemorySuggestion(suggestionId: string): { ok: boolean } {
+    const ok = this.store.acceptMemorySuggestion(suggestionId);
+    if (ok) {
+      this.store.addLog('success', 'agent', '已将建议规则采纳至 Agent 长期记忆');
+      this.emitState();
+    }
+    return { ok };
+  }
+
+  dismissMemorySuggestion(suggestionId: string): { ok: boolean } {
+    const ok = this.store.dismissMemorySuggestion(suggestionId);
+    if (ok) this.emitState();
+    return { ok };
   }
 
   resolveIssueByRef(ref: string): { issue?: IssueItem; error?: string } {
@@ -611,6 +923,7 @@ export class AgentiOrchestrator {
       deployRetries: 0,
     };
 
+    this.applyPreDispatchMcpCheck(task, agent);
     this.store.upsertTask(task);
     this.emitState();
 
@@ -721,6 +1034,8 @@ export class AgentiOrchestrator {
       deployRetries: 0,
     };
 
+    this.applyPreDispatchMcpCheck(task, effectiveAgent);
+    this.captureMemoryFromUserInput(cleanPrompt, 'user_message', task.id);
     this.store.upsertTask(task);
     this.emitState();
 
@@ -1327,6 +1642,9 @@ export class AgentiOrchestrator {
     task.reasoningEffort = effectiveAgent.reasoningEffort;
     task.error = undefined;
     task.messages.push({ role: 'user', text: userText, createdAt: new Date().toISOString() });
+    if (params.message?.trim()) {
+      this.captureMemoryFromUserInput(params.message, 'user_message', task.id);
+    }
     task.status = 'running';
     task.phase = 'investigating';
     task.runStartedAt = new Date().toISOString();
@@ -1575,6 +1893,9 @@ export class AgentiOrchestrator {
       return { ok: false, error: res.error || '批准失败' };
     }
     this.store.addLog('success', 'approval', `人工已批准审批 ${approvalId} (${res.record.title})`);
+    if (userNote?.trim()) {
+      this.captureMemoryFromUserInput(userNote, 'approval_note', res.record.taskId);
+    }
     await this.resumeTaskAfterApproval(res.record, true, res.token, userNote);
     return { ok: true };
   }
@@ -1588,6 +1909,9 @@ export class AgentiOrchestrator {
       return { ok: false, error: res.error || '拒绝失败' };
     }
     this.store.addLog('warn', 'approval', `人工已拒绝审批 ${approvalId} (${res.record.title})`);
+    if (userNote?.trim()) {
+      this.captureMemoryFromUserInput(userNote, 'approval_note', res.record.taskId);
+    }
     await this.resumeTaskAfterApproval(res.record, false, undefined, userNote);
     return { ok: true };
   }
@@ -2023,6 +2347,25 @@ export class AgentiOrchestrator {
       listServiceBackups: (svc) => this.listServiceBackups(svc),
       rollbackService: (p) => this.rollbackService(p),
       isServiceBusy: (svc) => this.releaseEngine.isTargetBusy(svc),
+      saveMemoryRule: (params) => {
+        const res = this.store.addMemorySuggestion(params);
+        if (res.duplicate) {
+          return { ok: true, duplicate: true, message: '该记忆规则已存在，无需重复保存' };
+        }
+        if (res.applied) {
+          this.store.addLog('success', 'mcp', `Agent 已直接写入长期记忆：${params.rule}`);
+          this.emitState();
+          return { ok: true, applied: true, message: `已写入 Agent 长期记忆：${params.rule}` };
+        }
+        this.store.addLog('info', 'mcp', `Agent 提炼了新记忆建议：${params.rule}`);
+        this.emitState();
+        return {
+          ok: true,
+          applied: false,
+          suggestionId: res.suggestion?.id,
+          message: `已生成待确认记忆建议卡片，用户可在首页或「连接与记忆」一键采纳。`,
+        };
+      },
       onLog: (level, message) => {
         this.store.addLog(level, 'mcp', message);
         this.emitState();

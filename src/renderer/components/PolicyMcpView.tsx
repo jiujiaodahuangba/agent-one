@@ -101,7 +101,7 @@ export function PolicyMcpView({
           <ShieldCheck size={18} />
           <h1>交付策略与 MCP 接入中心</h1>
           <StatusPill tone={snapshot.status.mcpListening ? 'success' : 'danger'}>
-            MCP {snapshot.status.mcpListening ? '运行中 (19 tools)' : '未启动'}
+            MCP {snapshot.status.mcpListening ? '运行中 (20 tools)' : '未启动'}
           </StatusPill>
         </div>
         <div className="view-header-actions">
@@ -334,7 +334,7 @@ export function PolicyMcpView({
                 内置本地 MCP Server 与 AI 客户端接入中心
               </h3>
               <p className="card-desc">
-                仅监听本机回环 <span className="mono">{snapshot.status.mcpUrl || '未启动'}</span>（随机 Bearer Token + 拒浏览器 Origin），开放 19 个安全工具。
+                仅监听本机回环 <span className="mono">{snapshot.status.mcpUrl || '未启动'}</span>（随机 Bearer Token + 拒浏览器 Origin），开放 20 个安全工具。
               </p>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>

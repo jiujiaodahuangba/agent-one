@@ -943,6 +943,55 @@ export interface GitFileDiffResult {
   error?: string;
 }
 
+export interface AgentAutonomySettings {
+  /** A: Automatically triage and dispatch new incoming issues */
+  autoTriageNewIssues: boolean;
+  /** B: Background watchdog polling deployed services & pulling logs on anomalies */
+  autoWatchServices: boolean;
+  /** Service health watchdog interval in minutes */
+  serviceWatchIntervalMinutes: number;
+  /** C: Automatically extract reusable memory suggestions from conversations & approvals */
+  autoExtractMemory: boolean;
+  /** D: Verify & auto-sync local MCP registration before dispatching supported engines */
+  autoVerifyMcpOnDispatch: boolean;
+}
+
+export interface ServiceAlertRecord {
+  id: string;
+  serviceId: string;
+  serviceName: string;
+  stack: ServiceStack;
+  status: 'stopped' | 'degraded';
+  summary: string;
+  errorHighlight?: string;
+  tailLog?: string;
+  detectedAt: string;
+  updatedAt: string;
+  acknowledged: boolean;
+  recoveredAt?: string;
+  investigateTaskId?: string;
+}
+
+export interface MemorySuggestion {
+  id: string;
+  rule: string;
+  category: 'routing' | 'deploy' | 'code' | 'workflow' | 'general';
+  reason: string;
+  sourceTaskId?: string;
+  createdAt: string;
+}
+
+export interface AgentMcpCheckResult {
+  agentId: string;
+  kind: AgentKind;
+  mcpServerListening: boolean;
+  registered: boolean;
+  autoRegistered?: boolean;
+  canAutoRegister: boolean;
+  configPath?: string;
+  message: string;
+}
+
 export interface AppConfig {
   sources: IssueSourceConfig[];
   agents: AgentConfig[];
@@ -953,6 +1002,8 @@ export interface AppConfig {
   environments: ProjectEnvProfile[];
   /** Freeform natural-language preferences & team conventions (CLAUDE.md-style memory) */
   agentMemory?: string;
+  /** Proactive Agent autonomy features (auto-triage, service watchdog, auto-memory, MCP verify) */
+  autonomy: AgentAutonomySettings;
   policy: {
     /** Global master kill switch (AND semantics with per-rule autoTriggerOnNewIssue and full-auto) */
     allowAutonomousExecution: boolean;
@@ -1020,9 +1071,18 @@ export interface ToastApprovalEvent {
   files?: string[];
 }
 
+export interface ToastServiceAlertEvent {
+  alertId: string;
+  serviceId: string;
+  serviceName: string;
+  status: 'stopped' | 'degraded';
+  summary: string;
+  errorHighlight?: string;
+}
+
 export interface ToastPayload {
   id: string;
-  kind: 'issue' | 'task' | 'approval';
+  kind: 'issue' | 'task' | 'approval' | 'service_alert';
   title: string;
   subtitle: string;
   durationSeconds: number;
@@ -1031,6 +1091,7 @@ export interface ToastPayload {
   events: IssueChangeEvent[];
   taskEvent?: ToastTaskEvent;
   approvalEvent?: ToastApprovalEvent;
+  serviceAlertEvent?: ToastServiceAlertEvent;
 }
 
 export interface DeployStreamLogPayload {
@@ -1049,6 +1110,9 @@ export interface AgentiSnapshot {
   tasks: DeliveryTask[];
   approvals: ApprovalRecord[];
   recentDeployments: TaskDeploymentRecord[];
+  serviceAlerts: ServiceAlertRecord[];
+  memorySuggestions: MemorySuggestion[];
+  mcpClientStatuses: McpClientRegistrationStatus[];
   logs: LogEntry[];
   status: MonitorStatus;
 }
@@ -1209,6 +1273,15 @@ export interface AgentiApi {
   registerMcpClient: (
     client: McpClientRegistrationStatus['client'],
   ) => Promise<{ ok: boolean; message: string; statuses?: McpClientRegistrationStatus[] }>;
+  verifyAgentMcp: (
+    agentId: string,
+    options?: { autoFix?: boolean },
+  ) => Promise<AgentMcpCheckResult>;
+  runServiceWatchNow: () => Promise<{ ok: boolean; checked: number; alertCount: number; error?: string }>;
+  investigateServiceAlert: (alertId: string) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
+  dismissServiceAlert: (alertId: string) => Promise<{ ok: boolean }>;
+  acceptMemorySuggestion: (suggestionId: string) => Promise<{ ok: boolean }>;
+  dismissMemorySuggestion: (suggestionId: string) => Promise<{ ok: boolean }>;
   openPath: (targetPath: string) => Promise<void>;
   openExternal: (url: string) => Promise<void>;
   selectFolder: () => Promise<string | null>;
@@ -1230,6 +1303,11 @@ export interface AgentiApi {
   toastParkIssue: (issueKey: string) => Promise<{ ok: boolean; error?: string }>;
   toastApproveRequest: (approvalId: string) => Promise<{ ok: boolean; error?: string }>;
   toastRejectRequest: (approvalId: string) => Promise<{ ok: boolean; error?: string }>;
+  toastInvestigateServiceAlert: (alertId: string) => Promise<{ ok: boolean; error?: string }>;
+  toastRollbackServiceAlert: (
+    serviceId: string,
+    alertId: string,
+  ) => Promise<{ ok: boolean; summary?: string; error?: string }>;
 }
 
 declare global {

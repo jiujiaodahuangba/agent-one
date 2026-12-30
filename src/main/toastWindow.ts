@@ -77,8 +77,8 @@ export class ToastManager {
     this.pendingPayload = payload;
     const width = 440;
     let height = 272;
-    if (payload.kind === 'approval') {
-      height = 308;
+    if (payload.kind === 'approval' || payload.kind === 'service_alert') {
+      height = 316;
     } else if (payload.kind === 'issue') {
       const count = Math.min(Math.max(payload.events.length, 1), 3);
       height = Math.min(480, 152 + count * 100);

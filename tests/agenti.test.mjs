@@ -22,6 +22,9 @@ const mcpMod = await import('../dist-electron/main/mcp/mcpServer.js');
 const promptMod = await import('../dist-electron/shared/promptDefaults.js');
 const runtimePromptMod = await import('../dist-electron/main/agent-runtime/prompt.js');
 const scannerMod = await import('../dist-electron/main/workspaceScanner.js');
+const triageMod = await import('../dist-electron/main/triageEngine.js');
+const memoryMod = await import('../dist-electron/main/memoryExtractor.js');
+const mcpRegMod = await import('../dist-electron/main/agent-runtime/mcpRegistrar.js');
 
 const {
   DEFAULT_SAFETY_GATES,
@@ -39,6 +42,10 @@ const { createDefaultPromptTemplates, DEFAULT_PROMPT_TEMPLATE_ID, FULL_AUTO_MCP_
   promptMod.default || promptMod;
 const { buildFreeformAgentPrompt } = runtimePromptMod.default || runtimePromptMod;
 const { discoverWorkspaceServices, candidateToServiceAsset } = scannerMod.default || scannerMod;
+const { triageIncomingIssue } = triageMod.default || triageMod;
+const { extractErrorHighlightFromLogs, extractMemoryCandidatesFromText, appendRuleToAgentMemory } =
+  memoryMod.default || memoryMod;
+const { verifyOrAutoRegisterAgentMcp } = mcpRegMod.default || mcpRegMod;
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `agenti-test-${prefix}-`));
@@ -777,7 +784,7 @@ function spawnMcpBridge(env, framing = 'ndjson') {
   return { request, close };
 }
 
-test('End-to-end AgentiMcpServer + agenti-mcp.mjs stdio bridge: auth, 19 tools, waiting_approval -> token -> single-use anti-replay & stopped refusal', async () => {
+test('End-to-end AgentiMcpServer + agenti-mcp.mjs stdio bridge: auth, 20 tools, waiting_approval -> token -> single-use anti-replay & stopped refusal', async () => {
   const userDataDir = makeTempDir('mcp');
   const policyGate = new PolicyGateRuntime();
   let deployCallCount = 0;
@@ -994,8 +1001,8 @@ test('End-to-end AgentiMcpServer + agenti-mcp.mjs stdio bridge: auth, 19 tools, 
     assert.equal(initResp.result.serverInfo.name, 'agenti');
 
     const listResp = await client.request('tools/list');
-    assert.equal(listResp.result.tools.length, 19);
-    assert.equal(AGENTI_MCP_TOOLS.length, 19);
+    assert.equal(listResp.result.tools.length, 20);
+    assert.equal(AGENTI_MCP_TOOLS.length, 20);
 
     // Context read must never leak secrets
     const ctxResp = await client.request('tools/call', { name: 'agent_get_context', arguments: {} });
@@ -1491,4 +1498,136 @@ test('discoverWorkspaceServices auto-detects Maven modules, Frontend, and Node a
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }
+});
+
+// ============================================================================
+// 9. Autonomous Agent A / B / C / D Capabilities
+// ============================================================================
+test('Proactive autonomy engines: A(triage), B(log highlight), C(memory extraction), D(MCP verify)', () => {
+  const baseCfg = {
+    sources: [],
+    agents: [
+      { id: 'agent-claude', name: 'Claude Code', kind: 'claude', enabled: true, cliPath: '' },
+      { id: 'agent-custom', name: 'Custom CLI', kind: 'custom', enabled: true, cliPath: '' },
+    ],
+    defaultAgentId: 'agent-claude',
+    servers: [],
+    services: [
+      {
+        id: 'svc-order',
+        name: 'order-service',
+        displayName: '订单服务',
+        enabled: true,
+        stack: 'maven',
+        build: { stack: 'maven', repoPath: '/repos/order-service' },
+        matchKeywords: ['订单', '支付'],
+      },
+    ],
+    rules: [],
+    environments: [],
+    agentMemory: '- 已有旧习惯：前端转给测试',
+    autonomy: {
+      autoTriageNewIssues: true,
+      autoWatchServices: true,
+      serviceWatchIntervalMinutes: 5,
+      autoExtractMemory: true,
+      autoVerifyMcpOnDispatch: true,
+    },
+    policy: {
+      allowAutonomousExecution: true,
+      defaultAutonomyLevel: 'approve-before-release',
+      gates: { ...DEFAULT_SAFETY_GATES },
+    },
+    monitor: { enabled: true, pollIntervalMinutes: 5, notifyOnAdded: true, notifyOnStatusChange: true },
+    webhook: { enabled: false, port: 19886 },
+    mcp: { enabled: true, preferredPort: 0, autoSyncBridge: true },
+    toast: { durationSeconds: 30, playSound: true, notifyOnTaskFinished: true, notifyOnApprovalRequired: true },
+    dispatch: {
+      defaultRepoPath: '/repos/fallback',
+      extraRepoPaths: [],
+      defaultMode: 'worktree-fix',
+      maxConcurrent: 2,
+      defaultWorktreeBase: 'HEAD',
+      defaultPromptTemplate: FULL_AUTO_MCP_TEMPLATE,
+      promptTemplates: createDefaultPromptTemplates(),
+      defaultPromptTemplateId: DEFAULT_PROMPT_TEMPLATE_ID,
+    },
+    app: { theme: 'system', openAtLogin: false, minimizeToTray: true },
+  };
+
+  // A1: High-confidence match on order-service -> dispatches with worktree-fix & approve-before-release
+  const clearIssue = {
+    key: 'z:1',
+    externalId: '101',
+    sourceId: 's1',
+    sourceName: 'Zentao',
+    sourceKind: 'zentao',
+    projectName: 'Core',
+    title: '订单支付超时后未自动释放库存',
+    status: 'active',
+    priority: '1',
+    assignee: 'dev',
+    openedDate: '2026-12-30',
+    webUrl: '',
+  };
+  const d1 = triageIncomingIssue(clearIssue, baseCfg);
+  assert.equal(d1.shouldDispatch, true);
+  assert.equal(d1.matchedService?.id, 'svc-order');
+  assert.equal(d1.workMode, 'worktree-fix');
+  assert.equal(d1.autonomyLevel, 'approve-before-release');
+
+  // A2: Ambiguous / product-confirmation issue -> safely downgraded to analyze-only
+  const vagueIssue = { ...clearIssue, key: 'z:2', externalId: '102', title: '订单模块需求确认和原型讨论' };
+  const d2 = triageIncomingIssue(vagueIssue, baseCfg);
+  assert.equal(d2.shouldDispatch, true);
+  assert.equal(d2.workMode, 'analyze-only');
+  assert.equal(d2.autonomyLevel, 'analyze-only');
+
+  // A3: Unmatched issue -> falls back to defaultRepoPath with safe analyze-only initial triage
+  const otherIssue = { ...clearIssue, key: 'z:3', externalId: '103', title: '报表导出样式略微偏移' };
+  const d3 = triageIncomingIssue(otherIssue, baseCfg);
+  assert.equal(d3.shouldDispatch, true);
+  assert.equal(d3.repoPath, '/repos/fallback');
+  assert.equal(d3.workMode, 'analyze-only');
+
+  // B: Diagnostic error highlight extraction from remote logs
+  const sampleLog = [
+    '2026-12-30 10:00:01 INFO Starting Application',
+    '2026-12-30 10:00:03 ERROR Failed to start bean',
+    'Caused by: java.net.BindException: Address already in use',
+    '2026-12-30 10:00:04 INFO Shutdown complete',
+  ].join('\n');
+  const highlight = extractErrorHighlightFromLogs(sampleLog);
+  assert.match(highlight, /BindException/);
+
+  // C: Memory extraction + deduplication + append
+  const cands = extractMemoryCandidatesFromText(
+    '记住：以后前端样式问题都转给前端负责人；不要自动提交数据库迁移脚本。',
+    {
+      source: 'user_message',
+      existingMemory: baseCfg.agentMemory,
+    },
+  );
+  assert.ok(cands.length >= 1);
+  assert.match(cands[0].rule, /前端/);
+  const updatedMem = appendRuleToAgentMemory(baseCfg.agentMemory, cands[0].rule);
+  assert.match(updatedMem, /前端样式问题/);
+  // Re-appending duplicate is a no-op
+  assert.equal(appendRuleToAgentMemory(updatedMem, cands[0].rule), updatedMem);
+
+  // D: Pre-dispatch MCP verification for Claude (auto-injected) vs Custom
+  const claudeCheck = verifyOrAutoRegisterAgentMcp({
+    agent: baseCfg.agents[0],
+    bridgeScriptPath: '/mock/agenti-mcp.mjs',
+    mcpServerListening: true,
+  });
+  assert.equal(claudeCheck.registered, true);
+  assert.equal(claudeCheck.mcpServerListening, true);
+
+  const customCheck = verifyOrAutoRegisterAgentMcp({
+    agent: baseCfg.agents[1],
+    bridgeScriptPath: '/mock/agenti-mcp.mjs',
+    mcpServerListening: true,
+  });
+  assert.equal(customCheck.registered, false);
 });
