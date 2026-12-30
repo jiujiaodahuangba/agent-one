@@ -4,7 +4,6 @@ import {
   ArrowRight,
   Check,
   Download,
-  FolderOpen,
   FolderSearch,
   GitFork,
   Inbox,
@@ -23,6 +22,7 @@ import type {
   AgentiSnapshot,
   DispatchMode,
 } from '../../shared/types';
+import { ComposerControlBar } from './ComposerControlBar';
 import { NoticeBanner, StatusPill } from './UiPrimitives';
 
 const QUICK_PROMPTS = [
@@ -113,10 +113,6 @@ export function AgentHomeView({
       if (firstAvail) setAgentId(firstAvail.id);
     }
   }, [agentHealthMap, availableAgents]);
-
-  const selectedHealth = agentHealthMap[agentId];
-  const detectedModels = selectedHealth?.detectedModels || [];
-  const hasCustomModelOption = Boolean(model) && !detectedModels.some((m) => m.value === model);
 
   const openIssues = useMemo(
     () => issues.filter((i) => isIssueOpen(i) && !parkedIssues[i.key]),
@@ -292,137 +288,48 @@ export function AgentHomeView({
             />
 
             <div className="composer-toolbar">
-              <div className="composer-controls">
-                <select
-                  className="select select-sm composer-select"
-                  style={{ width: 102 }}
-                  value={agentId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setAgentId(nextId);
-                    const nextAg = config.agents.find((a) => a.id === nextId);
-                    setT3Provider(nextAg?.t3Provider || '');
-                    setModel(nextAg?.model || '');
-                    setEffort(nextAg?.reasoningEffort || '');
-                  }}
-                >
-                  {config.agents.map((a) => {
-                    const avail = agentHealthMap[a.id]?.available;
-                    return (
-                      <option key={a.id} value={a.id}>
-                        {avail === false ? `○ ${a.name}` : a.name}
-                      </option>
-                    );
-                  })}
-                </select>
-
-                {selectedAgent?.kind === 't3' && (selectedHealth?.detectedProviders || []).length > 0 && (
-                  <select
-                    className="select select-sm composer-select"
-                    style={{ width: 110 }}
-                    value={t3Provider}
-                    title="切换 T3 Provider 实例并自动刷新可用模型"
-                    onChange={(e) => {
-                      const nextProvider = e.target.value;
-                      setT3Provider(nextProvider);
-                      setModel('');
-                      void onRefreshHealth(false, [{ ...selectedAgent, t3Provider: nextProvider, model: '' }]);
-                    }}
-                  >
-                    <option value="">T3 默认</option>
-                    {(selectedHealth?.detectedProviders || []).map((p) => (
-                      <option
-                        key={p.value}
-                        value={p.value}
-                        disabled={p.label.includes('[T3中已禁用]')}
-                      >
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <select
-                  className="select select-sm composer-select"
-                  style={{ width: 146 }}
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                >
-                  <option value="">
-                    默认模型{selectedHealth?.defaultModelHint ? ` (${selectedHealth.defaultModelHint})` : ''}
-                  </option>
-                  {hasCustomModelOption && <option value={model}>{model}</option>}
-                  {detectedModels.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  className="select select-sm composer-select"
-                  style={{ width: 78 }}
-                  value={effort || ''}
-                  onChange={(e) => setEffort(e.target.value as AgentConfig['reasoningEffort'])}
-                >
-                  <option value="">默认强度</option>
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="xhigh">XHigh</option>
-                </select>
-
-                <select
-                  className="select select-sm composer-select"
-                  style={{ width: 122 }}
-                  value={selectedServiceId}
-                  onChange={(e) => {
-                    setSelectedServiceId(e.target.value);
-                    if (e.target.value) setCustomRepoPath('');
-                  }}
-                  title="指定本次对话的聚焦项目/工作目录"
-                >
-                  <option value="">
-                    {customRepoPath
-                      ? `目录: ${customRepoPath.split(/[\\/]/).filter(Boolean).pop()}`
-                      : config.services.length > 0
-                        ? '自动工作区'
-                        : '默认目录'}
-                  </option>
-                  {config.services.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.displayName || s.name} ({s.stack})
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  style={{ padding: '0 6px', height: 28 }}
-                  title="临时指定本次对话的本地代码目录"
-                  onClick={async () => {
+              <ComposerControlBar
+                agents={config.agents}
+                agentHealthMap={agentHealthMap}
+                agentId={agentId}
+                t3Provider={t3Provider}
+                model={model}
+                effort={effort}
+                mode={mode}
+                onAgentChange={(nextId) => {
+                  setAgentId(nextId);
+                  const nextAg = config.agents.find((a) => a.id === nextId);
+                  setT3Provider(nextAg?.t3Provider || '');
+                  setModel(nextAg?.model || '');
+                  setEffort(nextAg?.reasoningEffort || '');
+                }}
+                onT3ProviderChange={(nextProvider) => {
+                  setT3Provider(nextProvider);
+                  setModel('');
+                  if (selectedAgent) {
+                    void onRefreshHealth(false, [{ ...selectedAgent, t3Provider: nextProvider, model: '' }]);
+                  }
+                }}
+                onModelChange={setModel}
+                onEffortChange={setEffort}
+                onModeChange={setMode}
+                workspace={{
+                  services: config.services,
+                  selectedServiceId,
+                  customRepoPath,
+                  onSelectService: (sid) => {
+                    setSelectedServiceId(sid);
+                    setCustomRepoPath('');
+                  },
+                  onPickFolder: async () => {
                     const dir = await window.agenti.selectFolder();
                     if (dir) {
                       setCustomRepoPath(dir);
                       setSelectedServiceId('');
                     }
-                  }}
-                >
-                  <FolderOpen size={13} />
-                </button>
-
-                <select
-                  className="select select-sm composer-select"
-                  style={{ width: 98 }}
-                  value={mode}
-                  onChange={(e) => setMode(e.target.value as DispatchMode)}
-                >
-                  <option value="worktree-fix">Worktree</option>
-                  <option value="current-branch-fix">当前分支</option>
-                  <option value="analyze-only">仅分析</option>
-                </select>
-              </div>
+                  },
+                }}
+              />
 
               <div className="composer-actions">
                 <button

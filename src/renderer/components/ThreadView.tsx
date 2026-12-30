@@ -43,6 +43,7 @@ import type {
   IssueHandoffAction,
   TaskWorkStep,
 } from '../../shared/types';
+import { ComposerControlBar } from './ComposerControlBar';
 import { IssueHandoffModal } from './IssueHandoffModal';
 import { MarkdownView } from './MarkdownView';
 import { ConfirmDialog, NoticeBanner, StatusPill } from './UiPrimitives';
@@ -857,98 +858,34 @@ export function ThreadView({
             }}
           />
           <div className="composer-toolbar">
-            <div className="composer-controls">
-              <select
-                className="select select-sm composer-select"
-                style={{ width: 102 }}
-                value={composerAgentId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setComposerAgentId(nextId);
-                  const nextAg = config.agents.find((a) => a.id === nextId);
-                  setComposerT3Provider(nextAg?.t3Provider || '');
-                  setComposerModel(nextAg?.model || '');
-                  setComposerEffort(nextAg?.reasoningEffort || '');
-                }}
-              >
-                {config.agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-              {selectedComposerAgent?.kind === 't3' &&
-                (selectedAgentHealth?.detectedProviders || []).length > 0 && (
-                  <select
-                    className="select select-sm composer-select"
-                    style={{ width: 110 }}
-                    value={composerT3Provider}
-                    title="切换 T3 Provider 实例并自动刷新可用模型"
-                    onChange={(e) => {
-                      const nextProvider = e.target.value;
-                      setComposerT3Provider(nextProvider);
-                      setComposerModel('');
-                      void onRefreshHealth?.(false, [
-                        { ...selectedComposerAgent, t3Provider: nextProvider, model: '' },
-                      ]);
-                    }}
-                  >
-                    <option value="">T3 默认</option>
-                    {(selectedAgentHealth?.detectedProviders || []).map((p) => (
-                      <option
-                        key={p.value}
-                        value={p.value}
-                        disabled={p.label.includes('[T3中已禁用]')}
-                      >
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              <select
-                className="select select-sm composer-select"
-                style={{ width: 146 }}
-                value={composerModel}
-                onChange={(e) => setComposerModel(e.target.value)}
-              >
-                <option value="">
-                  默认模型{selectedAgentHealth?.defaultModelHint ? ` (${selectedAgentHealth.defaultModelHint})` : ''}
-                </option>
-                {composerModel &&
-                  !(selectedAgentHealth?.detectedModels || []).some((m) => m.value === composerModel) && (
-                    <option value={composerModel}>{composerModel}</option>
-                  )}
-                {(selectedAgentHealth?.detectedModels || []).map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                className="select select-sm composer-select"
-                style={{ width: 78 }}
-                value={composerEffort || ''}
-                onChange={(e) =>
-                  setComposerEffort(e.target.value as AgentConfig['reasoningEffort'])
+            <ComposerControlBar
+              agents={config.agents}
+              agentHealthMap={agentHealthMap}
+              agentId={composerAgentId}
+              t3Provider={composerT3Provider}
+              model={composerModel}
+              effort={composerEffort}
+              mode={composerMode}
+              onAgentChange={(nextId) => {
+                setComposerAgentId(nextId);
+                const nextAg = config.agents.find((a) => a.id === nextId);
+                setComposerT3Provider(nextAg?.t3Provider || '');
+                setComposerModel(nextAg?.model || '');
+                setComposerEffort(nextAg?.reasoningEffort || '');
+              }}
+              onT3ProviderChange={(nextProvider) => {
+                setComposerT3Provider(nextProvider);
+                setComposerModel('');
+                if (selectedComposerAgent) {
+                  void onRefreshHealth?.(false, [
+                    { ...selectedComposerAgent, t3Provider: nextProvider, model: '' },
+                  ]);
                 }
-              >
-                <option value="">默认强度</option>
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-                <option value="xhigh">XHigh</option>
-              </select>
-              <select
-                className="select select-sm composer-select"
-                style={{ width: 98 }}
-                value={composerMode}
-                onChange={(e) => setComposerMode(e.target.value as DispatchMode)}
-              >
-                <option value="worktree-fix">Worktree</option>
-                <option value="current-branch-fix">当前分支</option>
-                <option value="analyze-only">仅分析</option>
-              </select>
-            </div>
+              }}
+              onModelChange={setComposerModel}
+              onEffortChange={setComposerEffort}
+              onModeChange={setComposerMode}
+            />
 
             <div className="composer-actions">
               <button
