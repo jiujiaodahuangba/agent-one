@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Info, Loader2, Minus, X, XCircle } from 'lucide-react';
+import type { PipelineStepState } from '../../shared/types';
 
 export type NoticeTone = 'info' | 'success' | 'warn' | 'error';
 
@@ -391,6 +392,181 @@ export function SettingsRow({
         </div>
       </div>
       <div className="settings-row-control">{control}</div>
+    </div>
+  );
+}
+
+function formatStepDuration(ms?: number): string {
+  if (!Number.isFinite(ms) || (ms as number) < 0) return '';
+  const totalSec = (ms as number) / 1000;
+  if (totalSec < 60) {
+    return totalSec < 10 ? `${totalSec.toFixed(1)}s` : `${Math.round(totalSec)}s`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.round(totalSec % 60);
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+function stripStepIndex(label: string): string {
+  return label.replace(/^\s*\d+[.、]\s*/, '').trim() || label;
+}
+
+export function DeployStepper({
+  steps,
+  status,
+  action = 'deploy',
+  startedAt,
+  finishedAt,
+  compact = false,
+}: {
+  steps: PipelineStepState[];
+  status: 'queued' | 'running' | 'success' | 'failed' | 'cancelled';
+  action?: 'deploy' | 'rollback';
+  startedAt?: string;
+  finishedAt?: string;
+  compact?: boolean;
+}) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (status !== 'running') return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [status]);
+
+  if (steps.length === 0) return null;
+
+  const doneCount = steps.filter((s) => s.status === 'success' || s.status === 'skipped').length;
+  const activeStep = steps.find((s) => s.status === 'running');
+  const failedStep = steps.find((s) => s.status === 'failed');
+  const inspectedStep =
+    (selectedId ? steps.find((s) => s.id === selectedId) : undefined) ||
+    failedStep ||
+    activeStep ||
+    null;
+
+  const totalMs = (() => {
+    if (!startedAt) return undefined;
+    const startTs = Date.parse(startedAt);
+    if (!Number.isFinite(startTs)) return undefined;
+    const endTs = finishedAt ? Date.parse(finishedAt) : nowMs;
+    if (!Number.isFinite(endTs) || endTs < startTs) return undefined;
+    return endTs - startTs;
+  })();
+
+  const statusTone: 'accent' | 'success' | 'danger' | 'warn' | 'neutral' =
+    status === 'running' || status === 'queued'
+      ? 'accent'
+      : status === 'success'
+        ? 'success'
+        : status === 'failed'
+          ? 'danger'
+          : 'neutral';
+
+  const statusLabel =
+    status === 'running'
+      ? '执行中'
+      : status === 'queued'
+        ? '排队中'
+        : status === 'success'
+          ? '已完成'
+          : status === 'failed'
+            ? '执行失败'
+            : '已取消';
+
+  return (
+    <div className={`deploy-stepper-box ${compact ? 'is-compact' : ''} is-${status}`}>
+      <div className="deploy-stepper-head">
+        <div className="deploy-stepper-title-group">
+          <span className="deploy-stepper-title">
+            {status === 'running' || status === 'queued'
+              ? action === 'rollback'
+                ? '正在回滚'
+                : '正在发布'
+              : action === 'rollback'
+                ? '最近回滚进度'
+                : '最近发版进度'}
+          </span>
+          <StatusPill tone={statusTone}>{statusLabel}</StatusPill>
+        </div>
+        <div className="deploy-stepper-meta">
+          <span>{doneCount}/{steps.length} 步</span>
+          {totalMs !== undefined && <span>· {formatStepDuration(totalMs)}</span>}
+        </div>
+      </div>
+
+      <div className="deploy-stepper-progress" aria-hidden="true">
+        <div
+          className={`deploy-stepper-progress-fill is-${status}`}
+          style={{
+            width: `${Math.min(
+              100,
+              Math.round(((doneCount + (activeStep ? 0.45 : 0)) / Math.max(1, steps.length)) * 100),
+            )}%`,
+          }}
+        />
+      </div>
+
+      <div
+        className="deploy-stepper-track"
+        style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
+      >
+        {steps.map((st, idx) => {
+          const isLast = idx === steps.length - 1;
+          const isSelected = inspectedStep?.id === st.id;
+          const prevDone = idx > 0 && (steps[idx - 1].status === 'success' || steps[idx - 1].status === 'skipped');
+          const curDone = st.status === 'success' || st.status === 'skipped';
+          const stepDur =
+            st.durationMs ??
+            (st.status === 'running' && st.startedAt ? Math.max(0, nowMs - st.startedAt) : undefined);
+
+          return (
+            <button
+              key={st.id}
+              type="button"
+              className={`deploy-step-node is-${st.status} ${isSelected ? 'is-selected' : ''}`}
+              title={`${st.label}${st.message ? `\n${st.message}` : ''}`}
+              onClick={() => setSelectedId((prev) => (prev === st.id ? null : st.id))}
+            >
+              <div className="deploy-step-rail-row">
+                <span className={`deploy-step-line is-left ${idx === 0 ? 'is-hidden' : ''} ${prevDone ? 'is-done' : ''}`} />
+                <span className={`deploy-step-badge is-${st.status}`}>
+                  {st.status === 'success' ? (
+                    <Check size={12} strokeWidth={2.75} />
+                  ) : st.status === 'failed' ? (
+                    <X size={12} strokeWidth={2.75} />
+                  ) : st.status === 'running' ? (
+                    <Loader2 size={12} className="spin" />
+                  ) : st.status === 'skipped' ? (
+                    <Minus size={12} />
+                  ) : (
+                    <span>{idx + 1}</span>
+                  )}
+                </span>
+                <span className={`deploy-step-line is-right ${isLast ? 'is-hidden' : ''} ${curDone ? 'is-done' : ''}`} />
+              </div>
+              <div className="deploy-step-label">{stripStepIndex(st.label)}</div>
+              <div className="deploy-step-time">
+                {stepDur !== undefined
+                  ? formatStepDuration(stepDur)
+                  : st.status === 'skipped'
+                    ? '跳过'
+                    : st.status === 'running'
+                      ? '进行中'
+                      : '\u00a0'}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {inspectedStep && inspectedStep.message && (
+        <div className={`deploy-step-detail is-${inspectedStep.status}`}>
+          <strong>{stripStepIndex(inspectedStep.label)}：</strong>
+          <span>{inspectedStep.message}</span>
+        </div>
+      )}
     </div>
   );
 }

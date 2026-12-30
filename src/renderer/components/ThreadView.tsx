@@ -46,7 +46,7 @@ import type {
 import { ComposerControlBar } from './ComposerControlBar';
 import { IssueHandoffModal } from './IssueHandoffModal';
 import { MarkdownView } from './MarkdownView';
-import { ConfirmDialog, NoticeBanner, StatusPill } from './UiPrimitives';
+import { ConfirmDialog, DeployStepper, NoticeBanner, StatusPill } from './UiPrimitives';
 
 function StepTimeline({ steps }: { steps: TaskWorkStep[] }) {
   const [open, setOpen] = useState(false);
@@ -612,14 +612,14 @@ export function ThreadView({
                 </div>
 
                 {dep.steps.length > 0 && (
-                  <div className="step-track">
-                    {dep.steps.map((st) => (
-                      <div key={st.id} className={`step-chip ${st.status}`}>
-                        <div style={{ fontWeight: 600 }}>{st.label}</div>
-                        {st.message && <div style={{ fontSize: 11, opacity: 0.85 }}>{st.message}</div>}
-                      </div>
-                    ))}
-                  </div>
+                  <DeployStepper
+                    steps={dep.steps}
+                    status={dep.status}
+                    action={dep.action}
+                    startedAt={dep.startedAt}
+                    finishedAt={dep.finishedAt}
+                    compact
+                  />
                 )}
 
                 {dep.summary && (

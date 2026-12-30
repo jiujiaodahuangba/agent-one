@@ -1848,35 +1848,223 @@ textarea {
   box-shadow: var(--shadow-md), var(--glass-highlight);
 }
 
-.step-track {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
-  gap: 7px;
+.deploy-stepper-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--glass-sidebar);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.deploy-stepper-box.is-compact {
   margin-top: 10px;
+  padding: 10px 12px;
+  gap: 8px;
+}
+.deploy-stepper-box.is-failed {
+  border-color: var(--danger-border);
+}
+.deploy-stepper-box.is-running {
+  border-color: var(--info-border);
 }
 
-.step-chip {
+.deploy-stepper-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.deploy-stepper-title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.deploy-stepper-title {
+  font-size: 12.25px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.deploy-stepper-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.deploy-stepper-progress {
+  width: 100%;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.deploy-stepper-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--primary);
+  transition: width 0.28s ease;
+}
+.deploy-stepper-progress-fill.is-success {
+  background: var(--success-solid);
+}
+.deploy-stepper-progress-fill.is-failed {
+  background: var(--danger);
+}
+.deploy-stepper-progress-fill.is-running {
+  background: linear-gradient(90deg, var(--primary) 0%, #38bdf8 100%);
+}
+
+.deploy-stepper-track {
+  display: grid;
+  gap: 0;
+  align-items: start;
+}
+
+.deploy-step-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.deploy-step-node:hover {
+  background: var(--glass-hover);
+}
+.deploy-step-node.is-selected {
+  background: var(--glass-active);
+  border-color: var(--glass-border);
+}
+
+.deploy-step-rail-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.deploy-step-line {
+  flex: 1;
+  height: 2px;
+  background: var(--border-subtle);
+  transition: background 0.2s ease;
+}
+.deploy-step-line.is-hidden {
+  visibility: hidden;
+}
+.deploy-step-line.is-done {
+  background: var(--success-solid);
+}
+
+.deploy-step-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-surface-1, var(--glass-card-strong));
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+.deploy-step-badge.is-running {
+  border-color: var(--primary);
+  background: var(--accent-soft, rgba(99, 102, 241, 0.12));
+  color: var(--accent-text);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.deploy-step-badge.is-success {
+  border-color: var(--success-solid);
+  background: var(--success-solid);
+  color: #fff;
+}
+.deploy-step-badge.is-failed {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18);
+}
+.deploy-step-badge.is-skipped {
+  border-style: dashed;
+  border-color: var(--text-muted);
+  color: var(--text-muted);
+}
+
+.deploy-step-label {
+  font-size: 11.25px;
+  font-weight: 550;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  padding: 0 2px;
+}
+.deploy-step-node.is-running .deploy-step-label {
+  color: var(--accent-text);
+  font-weight: 650;
+}
+.deploy-step-node.is-success .deploy-step-label {
+  color: var(--text-primary);
+}
+.deploy-step-node.is-failed .deploy-step-label {
+  color: var(--danger);
+  font-weight: 650;
+}
+
+.deploy-step-time {
+  font-size: 10.25px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.deploy-step-detail {
   padding: 7px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface-2);
-  font-size: 11.25px;
-  font-variant-numeric: tabular-nums;
+  font-size: 11.75px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  word-break: break-word;
 }
-.step-chip.running {
+.deploy-step-detail.is-running {
   border-color: var(--info-border);
   background: var(--info-soft);
   color: var(--info);
 }
-.step-chip.success {
-  border-color: var(--success-border);
-  background: var(--success-soft);
-  color: var(--success);
-}
-.step-chip.failed {
+.deploy-step-detail.is-failed {
   border-color: var(--danger-border);
   background: var(--danger-soft);
   color: var(--danger);
+}
+.deploy-step-detail.is-success {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
 }
 
 .msg-bubble {

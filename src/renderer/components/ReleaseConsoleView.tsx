@@ -22,10 +22,20 @@ import type {
   ServiceRuntimeStatus,
   ServiceStack,
 } from '../../shared/types';
-import { ConfirmDialog, EmptyState, NoticeBanner, StatusPill } from './UiPrimitives';
+import { ConfirmDialog, DeployStepper, EmptyState, NoticeBanner, StatusPill } from './UiPrimitives';
 
-const AUTO_REFRESH_INTERVAL_MS = 60_000;
+const STATUS_CACHE_TTL_MS = 5 * 60_000;
 const STATUS_CHECK_CONCURRENCY = 3;
+
+// Module-level status cache so leaving & re-entering the console within TTL reuses results cleanly
+let cachedStatusMap: Record<string, ServiceRuntimeStatus> = {};
+let cachedStatusErrorMap: Record<string, string> = {};
+let cachedCheckedTs = 0;
+let cachedLastCheckedAt = '';
+
+function cleanRuntimeSummary(raw: string): string {
+  return raw.replace(/^[\s\u{1F7E2}\u{1F534}\u{1F7E1}\u{26AA}\u{25CF}\u{25CB}\u{2022}]+/gu, '').trim();
+}
 
 export function ReleaseConsoleView({
   snapshot,
@@ -39,18 +49,17 @@ export function ReleaseConsoleView({
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>(config.services[0]?.id || '');
 
-  const [statusMap, setStatusMap] = useState<Record<string, ServiceRuntimeStatus>>({});
-  const [statusErrorMap, setStatusErrorMap] = useState<Record<string, string>>({});
+  const [statusMap, setStatusMap] = useState<Record<string, ServiceRuntimeStatus>>(() => ({ ...cachedStatusMap }));
+  const [statusErrorMap, setStatusErrorMap] = useState<Record<string, string>>(() => ({ ...cachedStatusErrorMap }));
   const [checkingIds, setCheckingIds] = useState<Set<string>>(() => new Set());
   const [checkingAll, setCheckingAll] = useState(false);
-  const [lastCheckedAt, setLastCheckedAt] = useState<string>('');
+  const [lastCheckedAt, setLastCheckedAt] = useState<string>(() => cachedLastCheckedAt);
   const [autoRefresh, setAutoRefresh] = useState<boolean>(
     () => localStorage.getItem('agenti-release-auto-refresh') !== '0',
   );
   const [inspectingLocal, setInspectingLocal] = useState(false);
   const mountedRef = useRef(true);
   const checkingAllRef = useRef(false);
-  const lastCheckedTsRef = useRef(0);
   const servicesRef = useRef(config.services);
   servicesRef.current = config.services;
 
@@ -142,9 +151,19 @@ export function ReleaseConsoleView({
     });
     try {
       const res = await window.agenti.checkServiceStatus(serviceId);
-      if (!mountedRef.current) return;
       if (res.ok && res.status) {
-        setStatusMap((prev) => ({ ...prev, [serviceId]: res.status! }));
+        const cleanedStatus: ServiceRuntimeStatus = {
+          ...res.status,
+          summary: cleanRuntimeSummary(res.status.summary),
+        };
+        cachedStatusMap = { ...cachedStatusMap, [serviceId]: cleanedStatus };
+        if (serviceId in cachedStatusErrorMap) {
+          const nextErr = { ...cachedStatusErrorMap };
+          delete nextErr[serviceId];
+          cachedStatusErrorMap = nextErr;
+        }
+        if (!mountedRef.current) return;
+        setStatusMap((prev) => ({ ...prev, [serviceId]: cleanedStatus }));
         setStatusErrorMap((prev) => {
           if (!(serviceId in prev)) return prev;
           const next = { ...prev };
@@ -152,16 +171,19 @@ export function ReleaseConsoleView({
           return next;
         });
         if (showNotice) {
-          setNotice({ tone: 'info', text: `${res.status.serviceName}: ${res.status.summary}` });
+          setNotice({ tone: 'info', text: `${cleanedStatus.serviceName}: ${cleanedStatus.summary}` });
         }
       } else {
         const errMsg = res.error || '查询状态失败';
+        cachedStatusErrorMap = { ...cachedStatusErrorMap, [serviceId]: errMsg };
+        if (!mountedRef.current) return;
         setStatusErrorMap((prev) => ({ ...prev, [serviceId]: errMsg }));
         if (showNotice) setNotice({ tone: 'error', text: errMsg });
       }
     } catch (err) {
-      if (!mountedRef.current) return;
       const errMsg = (err as Error).message || '查询状态失败';
+      cachedStatusErrorMap = { ...cachedStatusErrorMap, [serviceId]: errMsg };
+      if (!mountedRef.current) return;
       setStatusErrorMap((prev) => ({ ...prev, [serviceId]: errMsg }));
       if (showNotice) setNotice({ tone: 'error', text: errMsg });
     } finally {
@@ -176,9 +198,12 @@ export function ReleaseConsoleView({
   }, []);
 
   const handleCheckAllStatus = useCallback(
-    async (silent = false) => {
+    async (silent = false, targetIds?: string[]) => {
       if (checkingAllRef.current) return;
-      const deployables = servicesRef.current.filter((s) => s.enabled && s.deploy);
+      const allDeployables = servicesRef.current.filter((s) => s.enabled && s.deploy);
+      const deployables = targetIds
+        ? allDeployables.filter((s) => targetIds.includes(s.id))
+        : allDeployables;
       if (deployables.length === 0) return;
 
       checkingAllRef.current = true;
@@ -199,11 +224,19 @@ export function ReleaseConsoleView({
             }
           }),
         );
+        const nowTs = Date.now();
+        const formatted = new Date(nowTs).toLocaleTimeString('zh-CN', {
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        if (!targetIds || targetIds.length === allDeployables.length) {
+          cachedCheckedTs = nowTs;
+        }
+        cachedLastCheckedAt = formatted;
         if (mountedRef.current) {
-          lastCheckedTsRef.current = Date.now();
-          setLastCheckedAt(
-            new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-          );
+          setLastCheckedAt(formatted);
         }
       } finally {
         checkingAllRef.current = false;
@@ -221,7 +254,7 @@ export function ReleaseConsoleView({
     };
   }, []);
 
-  // Auto-detect all deployable services when entering the console or when service count changes
+  // Only probe on mount when cache is expired (5m TTL) or new uncached services appear
   const deployableKey = useMemo(
     () =>
       config.services
@@ -233,22 +266,34 @@ export function ReleaseConsoleView({
 
   useEffect(() => {
     if (!deployableKey) return;
-    void handleCheckAllStatus(true);
+    const isStale = Date.now() - cachedCheckedTs >= STATUS_CACHE_TTL_MS;
+    if (isStale) {
+      void handleCheckAllStatus(true);
+      return;
+    }
+    const missingIds = deployableKey
+      .split(',')
+      .filter((id) => id && !cachedStatusMap[id] && !cachedStatusErrorMap[id]);
+    if (missingIds.length > 0) {
+      void handleCheckAllStatus(true, missingIds);
+    }
   }, [deployableKey, handleCheckAllStatus]);
 
-  // Periodic background auto-refresh while visible and idle
+  // Background auto-refresh aligned to the 5-minute TTL cache
   useEffect(() => {
     if (!autoRefresh || !deployableKey) return;
     const timer = window.setInterval(() => {
       if (document.hidden || busyAction !== '') return;
-      void handleCheckAllStatus(true);
-    }, AUTO_REFRESH_INTERVAL_MS);
+      if (Date.now() - cachedCheckedTs >= STATUS_CACHE_TTL_MS) {
+        void handleCheckAllStatus(true);
+      }
+    }, 30_000);
 
     const onVisible = () => {
       if (
         !document.hidden &&
         busyAction === '' &&
-        Date.now() - lastCheckedTsRef.current >= AUTO_REFRESH_INTERVAL_MS
+        Date.now() - cachedCheckedTs >= STATUS_CACHE_TTL_MS
       ) {
         void handleCheckAllStatus(true);
       }
@@ -290,7 +335,9 @@ export function ReleaseConsoleView({
     setAutoRefresh((prev) => {
       const next = !prev;
       localStorage.setItem('agenti-release-auto-refresh', next ? '1' : '0');
-      if (next) void handleCheckAllStatus(true);
+      if (next && Date.now() - cachedCheckedTs >= STATUS_CACHE_TTL_MS) {
+        void handleCheckAllStatus(true);
+      }
       return next;
     });
   };
@@ -435,13 +482,13 @@ export function ReleaseConsoleView({
             className={`btn btn-sm ${autoRefresh ? 'is-auto-on' : ''}`}
             title={
               autoRefresh
-                ? `已开启每 60 秒自动检测${lastCheckedAt ? `（上次检测：${lastCheckedAt}）` : ''}，点击暂停`
-                : '点击开启每 60 秒自动检测服务状态'
+                ? `状态缓存 5 分钟，每 5 分钟自动刷新${lastCheckedAt ? `（上次检测：${lastCheckedAt}）` : ''}；点击暂停`
+                : '点击开启每 5 分钟自动刷新（进入页面时优先命中缓存）'
             }
             onClick={toggleAutoRefresh}
           >
             <span className={`status-dot-inline ${autoRefresh ? 'ok' : 'off'}`} style={{ marginRight: 0 }} />
-            <span>{autoRefresh ? (lastCheckedAt ? `自动 · ${lastCheckedAt}` : '自动刷新') : '已暂停刷新'}</span>
+            <span>{autoRefresh ? (lastCheckedAt ? `缓存 5m · ${lastCheckedAt.slice(0, 5)}` : '自动刷新 (5m)') : '已暂停刷新'}</span>
           </button>
           <button
             type="button"
@@ -747,21 +794,13 @@ export function ReleaseConsoleView({
                   </div>
 
                   {latestDeployment && latestDeployment.steps.length > 0 && (
-                    <div style={{ marginTop: 12 }}>
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>
-                        最近发版进度（{latestDeployment.status}）
-                      </div>
-                      <div className="step-track">
-                        {latestDeployment.steps.map((st) => (
-                          <div key={st.id} className={`step-chip ${st.status}`}>
-                            <div style={{ fontWeight: 600 }}>{st.label}</div>
-                            {st.message && (
-                              <div style={{ fontSize: 11, opacity: 0.85, marginTop: 2 }}>{st.message}</div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
+                    <DeployStepper
+                      steps={latestDeployment.steps}
+                      status={latestDeployment.status}
+                      action={latestDeployment.action}
+                      startedAt={latestDeployment.startedAt}
+                      finishedAt={latestDeployment.finishedAt}
+                    />
                   )}
                 </div>
 
