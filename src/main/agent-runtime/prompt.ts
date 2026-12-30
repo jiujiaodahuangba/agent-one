@@ -332,7 +332,12 @@ export function buildApprovalResumeMessage(params: {
         '- 请按照确认后的方案继续推进后续步骤（注：本次为人工决策确认，若后续调用受门禁保护的 MCP 写工具，请直接正常调用，无需将本决策 ID 作为 `approvalToken` 传入）。',
       ];
       if (params.userNote?.trim()) {
-        lines.push(`- 用户补充指示：${params.userNote.trim()}`);
+        const note = params.userNote.trim();
+        if (/^选择(?:方案|选项)/.test(note)) {
+          lines.push(`- **用户已选定方案**：${note}`);
+        } else {
+          lines.push(`- 用户补充指示：${note}`);
+        }
       }
       return lines.join('\n');
     }

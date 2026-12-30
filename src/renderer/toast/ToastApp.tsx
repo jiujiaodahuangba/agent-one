@@ -11,8 +11,12 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import {
+  formatOptionShortBadge,
+  formatSelectedOptionNote,
+} from '../../shared/approvalOptions';
 import type { ResolvedTheme, ToastPayload } from '../../shared/types';
-import { StatusPill } from '../components/UiPrimitives';
+import { ApprovalOptionsSelector, StatusPill } from '../components/UiPrimitives';
 
 function getToastTone(payload: ToastPayload): 'warn' | 'danger' | 'success' | 'accent' {
   if (payload.kind === 'approval') return 'warn';
@@ -27,6 +31,7 @@ function getToastTone(payload: ToastPayload): 'warn' | 'danger' | 'success' | 'a
 export function ToastApp() {
   const [payload, setPayload] = useState<ToastPayload | null>(null);
   const [theme, setTheme] = useState<ResolvedTheme>('light');
+  const [selectedOptionId, setSelectedOptionId] = useState('');
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -34,7 +39,14 @@ export function ToastApp() {
 
   useEffect(() => {
     const offPayload = window.agenti.onToastPayload((p) => {
-      setPayload(p);
+      setPayload((prev) => {
+        if (prev?.id !== p.id) {
+          const opts = p.kind === 'approval' ? p.approvalEvent?.options || [] : [];
+          const rec = opts.find((o) => o.recommended) || opts[0];
+          setSelectedOptionId(rec?.id || '');
+        }
+        return p;
+      });
       setTheme(p.theme);
     });
     const offTheme = window.agenti.onThemeChanged(setTheme);
@@ -45,7 +57,24 @@ export function ToastApp() {
     };
   }, []);
 
+  const approvalOptions =
+    payload?.kind === 'approval' ? payload.approvalEvent?.options || [] : [];
+
+  useEffect(() => {
+    if (approvalOptions.length === 0) return;
+    setSelectedOptionId((prev) => {
+      if (prev && approvalOptions.some((o) => o.id === prev)) return prev;
+      return (approvalOptions.find((o) => o.recommended) || approvalOptions[0]).id;
+    });
+  }, [approvalOptions]);
+
   if (!payload) return null;
+
+  const selectedOption =
+    approvalOptions.find((o) => o.id === selectedOptionId) ||
+    approvalOptions.find((o) => o.recommended) ||
+    approvalOptions[0] ||
+    null;
 
   const tone = getToastTone(payload);
 
@@ -91,19 +120,34 @@ export function ToastApp() {
           {payload.kind === 'approval' && payload.approvalEvent && (
             <div className="toast-stack">
               <div className="toast-item-title">{payload.approvalEvent.title}</div>
-              <div className="toast-item-desc">{payload.approvalEvent.reason}</div>
-              {payload.approvalEvent.services && payload.approvalEvent.services.length > 0 && (
-                <div className="toast-tags">
-                  {payload.approvalEvent.services.slice(0, 4).map((s) => (
-                    <StatusPill key={s} tone="accent">
-                      {s}
-                    </StatusPill>
-                  ))}
-                  {payload.approvalEvent.services.length > 4 && (
-                    <StatusPill>+{payload.approvalEvent.services.length - 4}</StatusPill>
-                  )}
-                </div>
+              <div
+                className={`toast-item-desc ${approvalOptions.length > 0 ? 'is-compact-clamp' : ''}`}
+                title={payload.approvalEvent.reason}
+              >
+                {payload.approvalEvent.reason}
+              </div>
+              {approvalOptions.length > 0 && (
+                <ApprovalOptionsSelector
+                  options={approvalOptions}
+                  selectedId={selectedOption?.id || ''}
+                  onSelect={setSelectedOptionId}
+                  compact
+                />
               )}
+              {approvalOptions.length === 0 &&
+                payload.approvalEvent.services &&
+                payload.approvalEvent.services.length > 0 && (
+                  <div className="toast-tags">
+                    {payload.approvalEvent.services.slice(0, 4).map((s) => (
+                      <StatusPill key={s} tone="accent">
+                        {s}
+                      </StatusPill>
+                    ))}
+                    {payload.approvalEvent.services.length > 4 && (
+                      <StatusPill>+{payload.approvalEvent.services.length - 4}</StatusPill>
+                    )}
+                  </div>
+                )}
             </div>
           )}
 
@@ -201,9 +245,17 @@ export function ToastApp() {
                 <button
                   type="button"
                   className="btn btn-sm btn-success"
-                  onClick={() => void window.agenti.toastApproveRequest(payload.approvalEvent!.approvalId)}
+                  onClick={() =>
+                    void window.agenti.toastApproveRequest(
+                      payload.approvalEvent!.approvalId,
+                      selectedOption ? formatSelectedOptionNote(selectedOption) : undefined,
+                    )
+                  }
                 >
-                  <Check size={12} /> 批准继续
+                  <Check size={12} />{' '}
+                  {selectedOption
+                    ? `批准 ${formatOptionShortBadge(selectedOption)}`
+                    : '批准继续'}
                 </button>
               </div>
             </>

@@ -12,6 +12,11 @@ import {
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
+import {
+  formatOptionShortBadge,
+  formatSelectedOptionNote,
+  resolveApprovalOptions,
+} from '../../shared/approvalOptions';
 import type {
   AgentiSnapshot,
   AppConfig,
@@ -19,7 +24,14 @@ import type {
   McpClientRegistrationStatus,
   SafetyGates,
 } from '../../shared/types';
-import { NoticeBanner, SettingsList, SettingsRow, StatusPill, ToggleSwitch } from './UiPrimitives';
+import {
+  ApprovalOptionsSelector,
+  NoticeBanner,
+  SettingsList,
+  SettingsRow,
+  StatusPill,
+  ToggleSwitch,
+} from './UiPrimitives';
 
 export function PolicyMcpView({
   snapshot,
@@ -36,6 +48,7 @@ export function PolicyMcpView({
   const [clients, setClients] = useState<McpClientRegistrationStatus[]>([]);
   const [copiedClient, setCopiedClient] = useState('');
   const [expandedSnippets, setExpandedSnippets] = useState<Record<string, boolean>>({});
+  const [selectedApprovalOptions, setSelectedApprovalOptions] = useState<Record<string, string>>({});
   const [showAllClients, setShowAllClients] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
 
@@ -130,46 +143,80 @@ export function PolicyMcpView({
               </div>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {pendingApprovals.map((apr) => (
-                <div
-                  key={apr.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    padding: '9px 12px',
-                    borderRadius: 8,
-                    background: 'var(--bg-surface-2)',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 650 }}>{apr.title}</div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{apr.reason}</div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                    {apr.taskId && (
-                      <button type="button" className="btn btn-sm" onClick={() => onOpenTask(apr.taskId)}>
-                        查看线程
-                      </button>
+              {pendingApprovals.map((apr) => {
+                const linkedTask = snapshot.tasks.find((t) => t.id === apr.taskId);
+                const options = resolveApprovalOptions(apr, linkedTask?.messages);
+                const selectedOption =
+                  options.find((o) => o.id === selectedApprovalOptions[apr.id]) ||
+                  options.find((o) => o.recommended) ||
+                  options[0];
+                return (
+                  <div
+                    key={apr.id}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: '9px 12px',
+                      borderRadius: 8,
+                      background: 'var(--bg-surface-2)',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 650 }}>{apr.title}</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{apr.reason}</div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                        {apr.taskId && (
+                          <button type="button" className="btn btn-sm" onClick={() => onOpenTask(apr.taskId)}>
+                            查看线程
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          onClick={() => void window.agenti.rejectRequest({ approvalId: apr.id })}
+                        >
+                          <XCircle size={12} /> 拒绝
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-success"
+                          onClick={() =>
+                            void window.agenti.approveRequest({
+                              approvalId: apr.id,
+                              userNote: selectedOption ? formatSelectedOptionNote(selectedOption) : undefined,
+                            })
+                          }
+                        >
+                          <Check size={12} />{' '}
+                          {selectedOption
+                            ? `批准 ${formatOptionShortBadge(selectedOption)}`
+                            : '批准'}
+                        </button>
+                      </div>
+                    </div>
+                    {options.length > 0 && (
+                      <ApprovalOptionsSelector
+                        options={options}
+                        selectedId={selectedOption?.id || ''}
+                        onSelect={(optionId) =>
+                          setSelectedApprovalOptions((prev) => ({ ...prev, [apr.id]: optionId }))
+                        }
+                        compact
+                      />
                     )}
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      onClick={() => void window.agenti.rejectRequest({ approvalId: apr.id })}
-                    >
-                      <XCircle size={12} /> 拒绝
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-success"
-                      onClick={() => void window.agenti.approveRequest({ approvalId: apr.id })}
-                    >
-                      <Check size={12} /> 批准
-                    </button>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

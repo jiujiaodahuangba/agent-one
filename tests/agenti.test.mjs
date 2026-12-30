@@ -27,6 +27,7 @@ const memoryMod = await import('../dist-electron/main/memoryExtractor.js');
 const mcpRegMod = await import('../dist-electron/main/agent-runtime/mcpRegistrar.js');
 const runnerMod = await import('../dist-electron/main/agent-runtime/runner.js');
 const timelineMod = await import('../dist-electron/shared/issueTimeline.js');
+const approvalOptsMod = await import('../dist-electron/shared/approvalOptions.js');
 
 const {
   DEFAULT_SAFETY_GATES,
@@ -42,7 +43,7 @@ const { PolicyGateRuntime } = gateMod.default || gateMod;
 const { AgentiMcpServer, AGENTI_MCP_TOOLS } = mcpMod.default || mcpMod;
 const { createDefaultPromptTemplates, DEFAULT_PROMPT_TEMPLATE_ID, FULL_AUTO_MCP_TEMPLATE } =
   promptMod.default || promptMod;
-const { buildFreeformAgentPrompt } = runtimePromptMod.default || runtimePromptMod;
+const { buildFreeformAgentPrompt, buildApprovalResumeMessage } = runtimePromptMod.default || runtimePromptMod;
 const { discoverWorkspaceServices, candidateToServiceAsset } = scannerMod.default || scannerMod;
 const { triageIncomingIssue } = triageMod.default || triageMod;
 const { extractErrorHighlightFromLogs, extractMemoryCandidatesFromText, appendRuleToAgentMemory } =
@@ -1778,4 +1779,79 @@ test('captureRepoDirtyBaseline + getRepoDiffSummary hides untouched pre-existing
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ============================================================================
+// 12. Structured Decision Approval Options & Prose Fallback Extraction
+// ============================================================================
+test('approvalOptions normalizes explicit options, extracts 方案 A/B/C from assistant message, and formats resume prompt', () => {
+  const {
+    normalizeApprovalOptions,
+    extractApprovalOptionsFromText,
+    resolveApprovalOptions,
+    formatSelectedOptionNote,
+    formatOptionShortBadge,
+  } = approvalOptsMod.default || approvalOptsMod;
+
+  const explicit = normalizeApprovalOptions([
+    { id: 'A', label: '方案 A（推荐）', description: '后端补充字段并转派前端', recommended: true },
+    '方案 B（纯前端放开）：后端暂不改动，直接转派前端解除禁用',
+  ]);
+  assert.equal(explicit.length, 2);
+  assert.equal(explicit[0].id, 'A');
+  assert.equal(explicit[0].recommended, true);
+  assert.equal(explicit[1].id, 'B');
+  assert.equal(explicit[1].label, '方案 B（纯前端放开）');
+  assert.equal(formatOptionShortBadge(explicit[0]), '方案 A');
+
+  const assistantMsg = [
+    '**待确认决策（审批单 `apr-demo-001`）**',
+    '请在审批中确认以下处理方案之一：',
+    '- **方案 A（推荐，对齐旧版 v3.9+）**：后端 `sample-svc` 在 `RecordVO` 补充返回 `location` 字段，并转派前端；',
+    '- **方案 B（纯前端放开）**：后端暂不改动，直接解除前端表单禁用由用户手填；',
+    '- **方案 C（先转产品确认）**：先转派产品明确口径后再排期处理。',
+  ].join('\n');
+
+  const extracted = extractApprovalOptionsFromText(assistantMsg);
+  assert.equal(extracted.length, 3);
+  assert.equal(extracted[0].id, 'A');
+  assert.equal(extracted[0].recommended, true);
+  assert.ok(extracted[0].description.includes('sample-svc'));
+  assert.equal(extracted[1].id, 'B');
+  assert.equal(extracted[2].id, 'C');
+
+  const resolved = resolveApprovalOptions(
+    {
+      kind: 'decision',
+      reason: '需人工确认处理方案',
+      preview: {},
+    },
+    [{ role: 'assistant', text: assistantMsg, createdAt: '2026-12-30T10:00:00.000Z' }],
+  );
+  assert.equal(resolved.length, 3);
+  assert.equal(formatOptionShortBadge(resolved[0]), '方案 A');
+
+  const note = formatSelectedOptionNote(resolved[1], '优先今天发版');
+  assert.ok(note.startsWith('选择方案 B（纯前端放开）：'));
+  assert.ok(note.includes('补充说明：优先今天发版'));
+
+  const resumeMsg = buildApprovalResumeMessage({
+    approval: {
+      id: 'apr-demo-001',
+      taskId: 'task-1',
+      kind: 'decision',
+      title: '确认字段处理方案',
+      reason: '需人工确认处理方案',
+      targetDigest: 'd',
+      preview: { options: resolved },
+      status: 'approved',
+      createdAt: '2026-12-30T10:00:00.000Z',
+      expiresAt: '2026-12-31T10:00:00.000Z',
+      consumed: true,
+    },
+    approved: true,
+    userNote: note,
+  });
+  assert.ok(resumeMsg.includes('用户已选定方案'));
+  assert.ok(resumeMsg.includes('方案 B（纯前端放开）'));
 });

@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  extractApprovalOptionsFromText,
+  resolveApprovalOptions,
+} from '../shared/approvalOptions';
 import { isIssueOpen } from '../shared/issueFilters';
 import { resolveEffectiveGates, shouldAutoTriggerRule } from '../shared/policy';
 import { resolveEffectivePromptTemplate } from '../shared/promptDefaults';
@@ -87,6 +91,7 @@ export interface OrchestratorCallbacks {
   onStateUpdated: (snapshot: AgentiSnapshot) => void;
   onIssueEvents?: (events: IssueChangeEvent[]) => void;
   onApprovalRequested?: (approval: ApprovalRecord) => void;
+  onApprovalUpdated?: (approval: ApprovalRecord) => void;
   onTaskFinished?: (task: DeliveryTask) => void;
   onDeployLog?: (payload: DeployStreamLogPayload) => void;
   onServiceAlert?: (alert: ServiceAlertRecord) => void;
@@ -121,9 +126,13 @@ export class AgentiOrchestrator {
     configureMediaCacheDir(this.store.getUserDataDir());
     this.policyGate = new PolicyGateRuntime({
       onApprovalChanged: (record) => {
-        this.store.upsertApproval(record);
-        if (record.status === 'pending') {
-          this.cb.onApprovalRequested?.(record);
+        const nextRecord =
+          record.status === 'pending'
+            ? this.enrichPendingApprovalOptions(record, this.store.getTask(record.taskId))
+            : record;
+        this.store.upsertApproval(nextRecord);
+        if (nextRecord.status === 'pending') {
+          this.cb.onApprovalRequested?.(nextRecord);
         }
         this.emitState();
       },
@@ -1371,6 +1380,7 @@ export class AgentiOrchestrator {
       }
 
       // Preserve waiting_approval phase if MCP PolicyGate parked this task during the turn
+      this.syncPendingApprovalOptionsForTask(task);
       const hasPendingApproval = this.policyGate
         .listApprovals()
         .some((a) => a.taskId === task.id && a.status === 'pending');
@@ -1551,6 +1561,7 @@ export class AgentiOrchestrator {
         });
       }
 
+      this.syncPendingApprovalOptionsForTask(task);
       const hasPendingApproval = this.policyGate
         .listApprovals()
         .some((a) => a.taskId === task.id && a.status === 'pending');
@@ -1634,6 +1645,7 @@ export class AgentiOrchestrator {
         }));
       }
       const prevStatus = task.status;
+      this.syncPendingApprovalOptionsForTask(task);
       const hasPendingApproval = this.policyGate
         .listApprovals()
         .some((a) => a.taskId === task.id && a.status === 'pending');
@@ -1875,6 +1887,7 @@ export class AgentiOrchestrator {
             },
           });
         }
+        this.syncPendingApprovalOptionsForTask(task);
         const stillWaiting = this.policyGate
           .listApprovals()
           .some((a) => a.taskId === task.id && a.status === 'pending');
@@ -2006,6 +2019,40 @@ export class AgentiOrchestrator {
   /**
    * User approves a pending ApprovalRecord -> mints scoped one-time token & automatically resumes agent session.
    */
+  private enrichPendingApprovalOptions(approval: ApprovalRecord, task?: DeliveryTask): ApprovalRecord {
+    if (approval.status !== 'pending') return approval;
+    if (approval.preview?.options && approval.preview.options.length > 0) return approval;
+    let options = resolveApprovalOptions(approval, task?.messages);
+    if (options.length === 0 && approval.kind === 'decision' && task?.streamingText) {
+      options = extractApprovalOptionsFromText(task.streamingText);
+    }
+    if (options.length === 0) return approval;
+    const updated = this.policyGate.setPreviewOptions(approval.id, options);
+    if (updated) return updated;
+    return {
+      ...approval,
+      preview: { ...approval.preview, options },
+    };
+  }
+
+  private syncPendingApprovalOptionsForTask(task: DeliveryTask): void {
+    const pending = this.policyGate
+      .listApprovals()
+      .filter(
+        (a) =>
+          a.taskId === task.id &&
+          a.status === 'pending' &&
+          (!a.preview?.options || a.preview.options.length === 0),
+      );
+    for (const apr of pending) {
+      const enriched = this.enrichPendingApprovalOptions(apr, task);
+      if (enriched.preview?.options && enriched.preview.options.length > 0) {
+        this.store.upsertApproval(enriched);
+        this.cb.onApprovalUpdated?.(enriched);
+      }
+    }
+  }
+
   async approveRequest(approvalId: string, userNote?: string): Promise<{ ok: boolean; error?: string }> {
     const res = this.policyGate.approve(approvalId, userNote);
     if (!res.ok || !res.record) {
@@ -2145,6 +2192,7 @@ export class AgentiOrchestrator {
             },
           });
         }
+        this.syncPendingApprovalOptionsForTask(task);
         const stillWaiting = this.policyGate
           .listApprovals()
           .some((a) => a.taskId === task.id && a.status === 'pending');

@@ -23,6 +23,11 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import {
+  formatOptionShortBadge,
+  formatSelectedOptionNote,
+  resolveApprovalOptions,
+} from '../../shared/approvalOptions';
 import { parseUnifiedDiffLines } from '../../shared/codeHighlight';
 import { buildMergedIssueTimeline } from '../../shared/issueTimeline';
 import {
@@ -48,7 +53,13 @@ import { ComposerControlBar } from './ComposerControlBar';
 import { IssueHandoffModal } from './IssueHandoffModal';
 import { IssueTimelineCard } from './IssueTimelineCard';
 import { MarkdownView } from './MarkdownView';
-import { ConfirmDialog, DeployStepper, NoticeBanner, StatusPill } from './UiPrimitives';
+import {
+  ApprovalOptionsSelector,
+  ConfirmDialog,
+  DeployStepper,
+  NoticeBanner,
+  StatusPill,
+} from './UiPrimitives';
 
 function StepTimeline({ steps }: { steps: TaskWorkStep[] }) {
   const [open, setOpen] = useState(false);
@@ -126,6 +137,7 @@ export function ThreadView({
   );
   const [composerMode, setComposerMode] = useState<DispatchMode>(task.mode);
   const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
+  const [selectedApprovalOptions, setSelectedApprovalOptions] = useState<Record<string, string>>({});
   const [decidingId, setDecidingId] = useState('');
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
@@ -252,17 +264,26 @@ export function ThreadView({
     setDecidingId(apr.id);
     setNotice(null);
     try {
-      const note = approvalNotes[apr.id]?.trim() || undefined;
+      const options = resolveApprovalOptions(apr, task.messages);
+      const selectedOption =
+        options.find((o) => o.id === selectedApprovalOptions[apr.id]) ||
+        options.find((o) => o.recommended) ||
+        options[0];
+      const rawNote = approvalNotes[apr.id]?.trim() || undefined;
+      const note =
+        approve && selectedOption
+          ? formatSelectedOptionNote(selectedOption, rawNote)
+          : rawNote;
       const res = approve
         ? await window.agenti.approveRequest({ approvalId: apr.id, userNote: note })
-        : await window.agenti.rejectRequest({ approvalId: apr.id, userNote: note });
+        : await window.agenti.rejectRequest({ approvalId: apr.id, userNote: rawNote });
       if (!res.ok) {
         setNotice({ tone: 'error', text: res.error || '处理审批失败' });
       } else {
         setNotice({
           tone: approve ? 'success' : 'warn',
           text: approve
-            ? `已批准「${apr.title}」并签发一次性审批令牌，正在自动恢复 ${task.agentName} 继续执行。`
+            ? `已批准「${apr.title}」${selectedOption ? `（${formatOptionShortBadge(selectedOption)}）` : ''}，正在自动恢复 ${task.agentName} 继续执行。`
             : `已拒绝「${apr.title}」，已通知 ${task.agentName} 调整处理。`,
         });
       }
@@ -444,7 +465,20 @@ export function ThreadView({
         )}
 
         {/* 1. Structured Pending Approval Cards */}
-        {pendingApprovals.map((apr) => (
+        {pendingApprovals.map((apr) => {
+          const options = resolveApprovalOptions(apr, task.messages);
+          const selectedOption =
+            options.find((o) => o.id === selectedApprovalOptions[apr.id]) ||
+            options.find((o) => o.recommended) ||
+            options[0];
+          const hasPreviewDetails = Boolean(
+            apr.preview.proposedAction ||
+              (apr.preview.services && apr.preview.services.length > 0) ||
+              (apr.preview.files && apr.preview.files.length > 0) ||
+              apr.preview.proposedAssignee ||
+              apr.preview.proposedComment,
+          );
+          return (
           <div key={apr.id} className="delivery-card approval-card">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -467,6 +501,17 @@ export function ThreadView({
               </div>
             )}
 
+            {options.length > 0 && (
+              <ApprovalOptionsSelector
+                options={options}
+                selectedId={selectedOption?.id || ''}
+                onSelect={(optionId) =>
+                  setSelectedApprovalOptions((prev) => ({ ...prev, [apr.id]: optionId }))
+                }
+              />
+            )}
+
+            {hasPreviewDetails && (
             <div
               style={{
                 marginTop: 10,
@@ -512,6 +557,7 @@ export function ThreadView({
                 </div>
               )}
             </div>
+            )}
 
             <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' }}>
               <input
@@ -536,11 +582,15 @@ export function ThreadView({
                 disabled={decidingId === apr.id}
                 onClick={() => void handleApprovalDecision(apr, true)}
               >
-                <Check size={13} /> 批准并自动继续
+                <Check size={13} />{' '}
+                {selectedOption
+                  ? `确认 ${formatOptionShortBadge(selectedOption)} 并继续`
+                  : '批准并自动继续'}
               </button>
             </div>
           </div>
-        ))}
+          );
+        })}
 
         {/* 2. Impact & Release Plan Card */}
         {task.impact && (

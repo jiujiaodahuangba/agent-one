@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { extractApprovalOptionsFromText, normalizeApprovalOptions } from '../../shared/approvalOptions';
 import { resolveEffectiveGates } from '../../shared/policy';
 import type {
   AppConfig,
@@ -360,7 +361,7 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'agent_request_approval',
     description:
-      '当遇到需求歧义、高危决策或需要人工确认方案时，主动在 Agenti 线程与桌面浮窗发起非阻塞人工审批请求，随后结束本轮等待用户审批后自动恢复会话。',
+      '当遇到需求歧义、高危决策或需要人工确认方案时，主动在 Agenti 线程与桌面浮窗发起非阻塞人工审批请求，随后结束本轮等待用户审批后自动恢复会话。若需用户从多个方案（如 方案 A / 方案 B / 方案 C）中单选，请务必传入 options[]，以便桌面浮窗与卡片直接显示可点击选项。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -376,6 +377,20 @@ export const AGENTI_MCP_TOOLS: McpToolDefinition[] = [
         proposedAction: { type: 'string', description: '拟执行的后续操作' },
         proposedAssignee: { type: 'string', description: '拟指派人' },
         proposedComment: { type: 'string', description: '拟写入的流转备注' },
+        options: {
+          type: 'array',
+          description: '可选：给用户单选的方案列表（如 方案 A / 方案 B / 方案 C）。用户点选后会把具体方案传回给你。',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: '选项标识（如 A / B / C）' },
+              label: { type: 'string', description: '简短选项标题' },
+              description: { type: 'string', description: '可选：方案说明' },
+              recommended: { type: 'boolean', description: '是否推荐项' },
+            },
+            required: ['label'],
+          },
+        },
         taskId: { type: 'string', description: '可选：当前 Agenti 任务线程 ID（外部客户端如 T3 Code 建议显式传入）' },
       },
       required: ['title', 'reason'],
@@ -1448,6 +1463,9 @@ export class AgentiMcpServer {
         if (!title || !reason) {
           return { payload: { ok: false, error: 'agent_request_approval 需要提供 title 与 reason' }, isError: true };
         }
+        const explicitOptions = normalizeApprovalOptions(args.options);
+        const inferredOptions =
+          explicitOptions.length > 0 ? explicitOptions : extractApprovalOptionsFromText(reason);
         const approval = this.policyGate.createApprovalRequest({
           taskId,
           kind: 'decision',
@@ -1460,6 +1478,7 @@ export class AgentiMcpServer {
             proposedAction: typeof args.proposedAction === 'string' ? args.proposedAction : undefined,
             proposedAssignee: typeof args.proposedAssignee === 'string' ? args.proposedAssignee : undefined,
             proposedComment: typeof args.proposedComment === 'string' ? args.proposedComment : undefined,
+            options: inferredOptions.length > 0 ? inferredOptions : undefined,
           },
         });
         this.backend.markTaskWaitingApproval(taskId, approval);

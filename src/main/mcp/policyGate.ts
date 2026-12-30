@@ -6,6 +6,7 @@ import {
 } from '../../shared/policy';
 import type {
   ApprovalKind,
+  ApprovalOption,
   ApprovalPreview,
   ApprovalRecord,
   AutonomyLevel,
@@ -194,6 +195,17 @@ export class PolicyGateRuntime {
     this.records.set(record.id, record);
     this.onApprovalChanged?.({ ...record });
     return record;
+  }
+
+  /**
+   * Attaches resolved choice options to an existing approval record without re-triggering
+   * creation notifications (e.g. when extracted from the assistant message right after the tool call).
+   */
+  setPreviewOptions(approvalId: string, options: ApprovalOption[]): ApprovalRecord | undefined {
+    const rec = this.records.get(approvalId);
+    if (!rec || options.length === 0) return undefined;
+    rec.preview = { ...rec.preview, options };
+    return { ...rec, preview: { ...rec.preview } };
   }
 
   /**

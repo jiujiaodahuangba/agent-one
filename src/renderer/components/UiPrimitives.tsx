@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, Info, Loader2, Minus, X, XCircle } from 'lucide-react';
-import type { PipelineStepState } from '../../shared/types';
+import type { ApprovalOption, PipelineStepState } from '../../shared/types';
 
 export type NoticeTone = 'info' | 'success' | 'warn' | 'error';
 
@@ -576,6 +576,63 @@ export function DeployStepper({
           <span>{inspectedStep.message}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Reusable single-select option picker for decision approval cards and desktop toasts.
+ */
+export function ApprovalOptionsSelector({
+  options,
+  selectedId,
+  onSelect,
+  compact = false,
+}: {
+  options: ApprovalOption[];
+  selectedId: string;
+  onSelect: (optionId: string) => void;
+  compact?: boolean;
+}) {
+  if (!options || options.length === 0) return null;
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label="请选择处理方案"
+      className={`approval-options-list ${compact ? 'is-compact' : ''}`}
+    >
+      {options.map((opt) => {
+        const isSelected = opt.id === selectedId;
+        const fullTitle = opt.description ? `${opt.label}：${opt.description}` : opt.label;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            role="radio"
+            aria-checked={isSelected}
+            title={fullTitle}
+            className={`approval-option-row ${isSelected ? 'is-selected' : ''} ${compact ? 'is-compact' : ''}`}
+            onClick={() => onSelect(opt.id)}
+          >
+            <span className="approval-option-radio" aria-hidden="true">
+              {isSelected && <span className="approval-option-radio-dot" />}
+            </span>
+            <span className="approval-option-body">
+              <span className="approval-option-head">
+                <span className="approval-option-label">{opt.label}</span>
+                {opt.recommended && <span className="approval-option-rec">推荐</span>}
+                {compact && opt.description && (
+                  <span className="approval-option-desc-inline">— {opt.description}</span>
+                )}
+              </span>
+              {!compact && opt.description && (
+                <span className="approval-option-desc">{opt.description}</span>
+              )}
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 }

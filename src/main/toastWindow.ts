@@ -135,6 +135,18 @@ export class ToastManager {
     }
   }
 
+  /**
+   * Silently updates the currently displayed/pending toast payload matching `id`
+   * without re-playing notification sounds or stealing focus.
+   */
+  updateIfCurrent(id: string, patch: Partial<ToastPayload>): void {
+    if (!this.pendingPayload || this.pendingPayload.id !== id) return;
+    this.pendingPayload = { ...this.pendingPayload, ...patch };
+    if (this.win && !this.win.isDestroyed() && this.ready) {
+      this.win.webContents.send('agenti:toastPayload', this.pendingPayload);
+    }
+  }
+
   markReady(): void {
     this.ready = true;
     this.deliverPayload();

@@ -115,8 +115,10 @@ const api: AgentiApi = {
   toastOpenTask: (taskId) => ipcRenderer.send('agenti:toastOpenTask', taskId),
   toastDispatchIssue: (issueKey) => ipcRenderer.invoke('agenti:toastDispatchIssue', issueKey),
   toastParkIssue: (issueKey) => ipcRenderer.invoke('agenti:toastParkIssue', issueKey),
-  toastApproveRequest: (approvalId) => ipcRenderer.invoke('agenti:toastApproveRequest', approvalId),
-  toastRejectRequest: (approvalId) => ipcRenderer.invoke('agenti:toastRejectRequest', approvalId),
+  toastApproveRequest: (approvalId, userNote) =>
+    ipcRenderer.invoke('agenti:toastApproveRequest', approvalId, userNote),
+  toastRejectRequest: (approvalId, userNote) =>
+    ipcRenderer.invoke('agenti:toastRejectRequest', approvalId, userNote),
   toastInvestigateServiceAlert: (alertId) =>
     ipcRenderer.invoke('agenti:toastInvestigateServiceAlert', alertId),
   toastRollbackServiceAlert: (serviceId, alertId) =>

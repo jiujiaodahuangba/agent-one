@@ -803,13 +803,13 @@ function registerIpcHandlers(): void {
     toastManager.hide();
     return { ok: true };
   });
-  ipcMain.handle('agenti:toastApproveRequest', async (_e, approvalId: string) => {
+  ipcMain.handle('agenti:toastApproveRequest', async (_e, approvalId: string, userNote?: string) => {
     toastManager.hide();
-    return orchestrator!.approveRequest(approvalId);
+    return orchestrator!.approveRequest(approvalId, userNote);
   });
-  ipcMain.handle('agenti:toastRejectRequest', async (_e, approvalId: string) => {
+  ipcMain.handle('agenti:toastRejectRequest', async (_e, approvalId: string, userNote?: string) => {
     toastManager.hide();
-    return orchestrator!.rejectRequest(approvalId);
+    return orchestrator!.rejectRequest(approvalId, userNote);
   });
   ipcMain.handle('agenti:toastInvestigateServiceAlert', async (_e, alertId: string) => {
     toastManager.hide();
@@ -919,6 +919,21 @@ if (!gotLock) {
               reason: approval.reason,
               services: approval.preview.services,
               files: approval.preview.files,
+              options: approval.preview.options,
+            },
+          });
+        },
+        onApprovalUpdated: (approval) => {
+          toastManager.updateIfCurrent(`apr-${approval.id}`, {
+            approvalEvent: {
+              approvalId: approval.id,
+              taskId: approval.taskId,
+              kind: approval.kind,
+              title: approval.title,
+              reason: approval.reason,
+              services: approval.preview.services,
+              files: approval.preview.files,
+              options: approval.preview.options,
             },
           });
         },

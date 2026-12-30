@@ -378,6 +378,13 @@ export type ApprovalKind =
   | 'rollback'
   | 'decision';
 
+export interface ApprovalOption {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
 export interface ApprovalPreview {
   services?: string[];
   files?: string[];
@@ -386,6 +393,7 @@ export interface ApprovalPreview {
   proposedAssignee?: string;
   proposedComment?: string;
   riskSignals?: RiskSignal[];
+  options?: ApprovalOption[];
 }
 
 export interface ApprovalRecord {
@@ -1082,6 +1090,7 @@ export interface ToastApprovalEvent {
   reason: string;
   services?: string[];
   files?: string[];
+  options?: ApprovalOption[];
 }
 
 export interface ToastServiceAlertEvent {
@@ -1380,8 +1389,8 @@ export interface AgentiApi {
   toastOpenTask: (taskId: string) => void;
   toastDispatchIssue: (issueKey: string) => Promise<{ ok: boolean; error?: string }>;
   toastParkIssue: (issueKey: string) => Promise<{ ok: boolean; error?: string }>;
-  toastApproveRequest: (approvalId: string) => Promise<{ ok: boolean; error?: string }>;
-  toastRejectRequest: (approvalId: string) => Promise<{ ok: boolean; error?: string }>;
+  toastApproveRequest: (approvalId: string, userNote?: string) => Promise<{ ok: boolean; error?: string }>;
+  toastRejectRequest: (approvalId: string, userNote?: string) => Promise<{ ok: boolean; error?: string }>;
   toastInvestigateServiceAlert: (alertId: string) => Promise<{ ok: boolean; error?: string }>;
   toastRollbackServiceAlert: (
     serviceId: string,
