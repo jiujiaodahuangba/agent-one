@@ -246,8 +246,10 @@ export function AgentHomeView({
         setNotice({ tone: 'error', text: res.error || '扫描目录失败' });
       } else {
         setNotice({
-          tone: 'success',
-          text: `已自动发现 ${res.discoveredCount} 个项目服务（新增 ${res.addedCount} 个）：${res.serviceNames.slice(0, 6).join('、') || dir}`,
+          tone: res.warnings.length > 0 ? 'warn' : 'success',
+          text: res.scopedToServer
+            ? `已按服务器项目限定：匹配 ${res.matchedCount ?? 0} 个服务器服务（新绑定 ${res.addedCount}，已绑定 ${res.skippedCount}），忽略 ${res.unmatchedCount ?? 0} 个未在服务器登记的本地模块。`
+            : `已自动发现 ${res.discoveredCount} 个项目服务（新增 ${res.addedCount} 个${res.unmatchedCount ? `，跳过公共库 ${res.unmatchedCount}` : ''}）：${res.serviceNames.slice(0, 6).join('、') || dir}`,
         });
       }
     } finally {

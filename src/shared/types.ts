@@ -1343,6 +1343,12 @@ export interface WorkspaceScanSummary {
   discoveredCount: number;
   addedCount: number;
   skippedCount: number;
+  /** True when scan was restricted to match existing server-bound services */
+  scopedToServer?: boolean;
+  /** Count of server-bound services matched during scan */
+  matchedCount?: number;
+  /** Count of local modules ignored because they are not registered on a server (or are pure libs) */
+  unmatchedCount?: number;
   serviceNames: string[];
   warnings: string[];
   error?: string;

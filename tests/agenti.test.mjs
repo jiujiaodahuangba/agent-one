@@ -56,7 +56,8 @@ const {
   buildFreeformAgentPrompt,
   buildApprovalResumeMessage,
 } = runtimePromptMod.default || runtimePromptMod;
-const { discoverWorkspaceServices, candidateToServiceAsset } = scannerMod.default || scannerMod;
+const { discoverWorkspaceServices, candidateToServiceAsset, matchCandidateToServerService } =
+  scannerMod.default || scannerMod;
 const { triageIncomingIssue } = triageMod.default || triageMod;
 const { extractErrorHighlightFromLogs, extractMemoryCandidatesFromText, appendRuleToAgentMemory } =
   memoryMod.default || memoryMod;
@@ -1372,6 +1373,40 @@ test('discoverWorkspaceServices auto-detects Maven modules, Frontend, and Node a
     assert.ok(srvMod && srvMod.stack === 'maven' && srvMod.libraryOnly === false);
     assert.ok(feMod && feMod.stack === 'frontend' && feMod.packageManager === 'pnpm' && feMod.outputDir === 'dist');
     assert.ok(nodeMod && nodeMod.stack === 'node' && nodeMod.libraryOnly === false);
+
+    // Server-scoped matching: matches by jarName stem and rejects unrelated modules
+    const serverServices = [
+      {
+        id: 'svc-srv-order',
+        name: 'order',
+        enabled: true,
+        stack: 'maven',
+        build: { stack: 'maven', repoPath: '' },
+        deploy: {
+          kind: 'docker-start-sh',
+          serverId: 'srv-1',
+          enableBackup: true,
+          keepBackups: 3,
+          verifyMd5: true,
+          dockerStartSh: {
+            containerName: 'app',
+            startShPath: '/data/start.sh',
+            baseDir: '/data',
+            jarDir: '/data/jars',
+            logDir: '/data/logs',
+            serviceName: 'order',
+            jarName: 'order-server.jar',
+            port: 8080,
+            preCheck: true,
+            startupKeyword: 'Started',
+            startupTimeoutSec: 60,
+          },
+        },
+      },
+    ];
+    assert.equal(matchCandidateToServerService(srvMod, serverServices)?.id, 'svc-srv-order');
+    assert.equal(matchCandidateToServerService(apiMod, serverServices), null);
+    assert.equal(matchCandidateToServerService(feMod, serverServices), null);
 
     const assets = discovered.map(candidateToServiceAsset);
     const promptText = buildFreeformAgentPrompt({

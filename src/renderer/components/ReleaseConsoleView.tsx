@@ -46,6 +46,7 @@ export function ReleaseConsoleView({
 }) {
   const { config, recentDeployments } = snapshot;
   const [stackFilter, setStackFilter] = useState<'all' | ServiceStack>('all');
+  const [showAllServices, setShowAllServices] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>(config.services[0]?.id || '');
 
@@ -107,9 +108,16 @@ export function ReleaseConsoleView({
     };
   }, []);
 
+  const boundServicesCount = useMemo(
+    () => config.services.filter((s) => Boolean(s.deploy?.serverId)).length,
+    [config.services],
+  );
+  const hasUnboundServices = boundServicesCount > 0 && boundServicesCount < config.services.length;
+
   const filteredServices = useMemo(() => {
     const q = query.trim().toLowerCase();
     return config.services.filter((s) => {
+      if (boundServicesCount > 0 && !showAllServices && !s.deploy?.serverId) return false;
       if (stackFilter !== 'all' && s.stack !== stackFilter) return false;
       if (!q) return true;
       return (
@@ -118,7 +126,7 @@ export function ReleaseConsoleView({
         (s.build.repoPath || '').toLowerCase().includes(q)
       );
     });
-  }, [config.services, stackFilter, query]);
+  }, [config.services, boundServicesCount, showAllServices, stackFilter, query]);
 
   const selectedService = useMemo(
     () => config.services.find((s) => s.id === selectedId) || filteredServices[0] || null,
@@ -466,7 +474,11 @@ export function ReleaseConsoleView({
         <div className="view-header-title">
           <Rocket size={18} />
           <h1>发布控制台</h1>
-          <StatusPill tone="accent">{config.services.length} 个服务</StatusPill>
+          <StatusPill tone="accent">
+            {boundServicesCount > 0 && !showAllServices
+              ? `${boundServicesCount} 个已绑定服务`
+              : `${config.services.length} 个服务`}
+          </StatusPill>
         </div>
         <div className="view-header-actions">
           <button
@@ -550,6 +562,23 @@ export function ReleaseConsoleView({
                   </button>
                 ))}
               </div>
+              {hasUnboundServices && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  <span>
+                    {showAllServices
+                      ? `显示全部 ${config.services.length} 个（含未绑定）`
+                      : `已限定服务器绑定 ${boundServicesCount} 个`}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                    onClick={() => setShowAllServices((v) => !v)}
+                  >
+                    {showAllServices ? '仅看已绑定' : `显示全部 (${config.services.length})`}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="list-scroll release-service-list">

@@ -40,7 +40,7 @@ import type {
   ServiceEndpointConfig,
   ServiceStack,
 } from '../../shared/types';
-import { NoticeBanner, StatusPill, ToggleSwitch } from './UiPrimitives';
+import { ConfirmDialog, NoticeBanner, StatusPill, ToggleSwitch } from './UiPrimitives';
 
 type AssetsTab = 'services' | 'servers' | 'graph' | 'routes' | 'envs';
 
@@ -132,6 +132,8 @@ export function AssetsView({
   const [syncServerId, setSyncServerId] = useState(snapshot.config.servers[0]?.id || '');
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [serviceBindFilter, setServiceBindFilter] = useState<'all' | 'bound' | 'unbound'>('all');
+  const [confirmCleanUnbound, setConfirmCleanUnbound] = useState(false);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({});
   const [repoBranchesMap, setRepoBranchesMap] = useState<Record<string, string[]>>({});
@@ -366,10 +368,18 @@ export function AssetsView({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
+  const boundServicesCount = useMemo(
+    () => draft.services.filter((s) => Boolean(s.deploy?.serverId)).length,
+    [draft.services],
+  );
+  const unboundServicesCount = draft.services.length - boundServicesCount;
+
   const filteredServiceIndices = useMemo(() => {
     return draft.services
       .map((svc, idx) => ({ svc, idx }))
       .filter(({ svc }) => {
+        if (serviceBindFilter === 'bound' && !svc.deploy?.serverId) return false;
+        if (serviceBindFilter === 'unbound' && svc.deploy?.serverId) return false;
         if (!normalizedQuery) return true;
         return (
           svc.name.toLowerCase().includes(normalizedQuery) ||
@@ -379,7 +389,7 @@ export function AssetsView({
           svc.stack.toLowerCase().includes(normalizedQuery)
         );
       });
-  }, [draft.services, normalizedQuery]);
+  }, [draft.services, serviceBindFilter, normalizedQuery]);
 
   const filteredRouteIndices = useMemo(() => {
     return draft.rules
@@ -534,6 +544,35 @@ export function AssetsView({
                 <button type="button" className="btn btn-sm" onClick={() => addService('custom')}>
                   <Plus size={13} /> 自定义服务
                 </button>
+                {boundServicesCount > 0 && unboundServicesCount > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto', flexWrap: 'wrap' }}>
+                    <div className="tabs">
+                      {(
+                        [
+                          ['all', `全部 (${draft.services.length})`],
+                          ['bound', `已绑定 (${boundServicesCount})`],
+                          ['unbound', `未绑定 (${unboundServicesCount})`],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`tab-btn ${serviceBindFilter === val ? 'active' : ''}`}
+                          onClick={() => setServiceBindFilter(val)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={() => setConfirmCleanUnbound(true)}
+                    >
+                      <Trash2 size={12} /> 清理未绑定 ({unboundServicesCount})
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div
@@ -2748,6 +2787,33 @@ export function AssetsView({
           </div>
         )}
       </div>
+
+      {confirmCleanUnbound && (
+        <ConfirmDialog
+          title="清理未绑定服务器的服务？"
+          description={`将移除 ${unboundServicesCount} 个未绑定任何服务器部署目标的服务记录，保留已绑定服务器的 ${boundServicesCount} 个可发布服务（不会修改本地代码目录）。`}
+          confirmLabel={`确认清理 (${unboundServicesCount})`}
+          danger
+          onCancel={() => setConfirmCleanUnbound(false)}
+          onConfirm={async () => {
+            setConfirmCleanUnbound(false);
+            const nextConfig: AppConfig = {
+              ...draft,
+              services: draft.services.filter((s) => Boolean(s.deploy?.serverId)),
+            };
+            setDraft(nextConfig);
+            setServiceBindFilter('all');
+            const ok = await onSaveConfig(nextConfig);
+            if (ok) {
+              setDirty(false);
+              setNotice({
+                tone: 'success',
+                text: `已清理 ${unboundServicesCount} 个未绑定服务，当前保留 ${boundServicesCount} 个服务器绑定服务。`,
+              });
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

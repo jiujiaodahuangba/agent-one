@@ -69,7 +69,11 @@ import {
   buildTriageEscalationPrompt,
   matchProjectEnvironments,
 } from './agent-runtime/prompt';
-import { candidateToServiceAsset, discoverWorkspaceServices } from './workspaceScanner';
+import {
+  candidateToServiceAsset,
+  discoverWorkspaceServices,
+  matchCandidateToServerService,
+} from './workspaceScanner';
 import {
   captureRepoDirtyBaseline,
   checkRepoGitPreflight,
@@ -1561,46 +1565,104 @@ export class AgentiOrchestrator {
       const candidates = discoverWorkspaceServices(cleanRoot);
       const cfg = this.store.getConfig();
       const existing = [...cfg.services];
-      const existingKeys = new Set(
-        existing.map(
-          (s) =>
-            `${path.resolve(s.build.repoPath || '').toLowerCase()}::${(s.build.subModule || '').toLowerCase()}::${s.stack}`,
-        ),
-      );
-      const usedIds = new Set(existing.map((s) => s.id));
+      const serverBoundServices = existing.filter((s) => Boolean(s.deploy?.serverId));
+      const scopedToServer = serverBoundServices.length > 0;
 
       let addedCount = 0;
       let skippedCount = 0;
+      let matchedCount = 0;
+      let unmatchedCount = 0;
       const serviceNames: string[] = [];
-      const discoveredRepos = new Set<string>();
+      const matchedRepos = new Set<string>();
+      const warnings: string[] = [];
 
-      for (const cand of candidates) {
-        serviceNames.push(cand.name);
-        discoveredRepos.add(cand.repoPath);
-        const key = `${path.resolve(cand.repoPath).toLowerCase()}::${(cand.subModule || '').toLowerCase()}::${cand.stack}`;
-        if (existingKeys.has(key)) {
-          skippedCount += 1;
-          continue;
+      if (scopedToServer) {
+        // Strict server-scoped mode: only match/bind existing server-registered services
+        const matchedIds = new Set<string>();
+        for (const cand of candidates) {
+          const matched = matchCandidateToServerService(cand, serverBoundServices);
+          if (!matched) {
+            unmatchedCount += 1;
+            continue;
+          }
+          if (matchedIds.has(matched.id)) {
+            skippedCount += 1;
+            continue;
+          }
+          matchedIds.add(matched.id);
+          matchedCount += 1;
+          matchedRepos.add(cand.repoPath);
+          serviceNames.push(matched.name);
+
+          const needsRepo = !matched.build.repoPath?.trim();
+          const needsSub = Boolean(!matched.build.subModule?.trim() && cand.subModule);
+          if (needsRepo || needsSub) {
+            matched.build = {
+              ...matched.build,
+              repoPath: needsRepo ? cand.repoPath : matched.build.repoPath,
+              subModule: needsSub ? cand.subModule : matched.build.subModule,
+            };
+            addedCount += 1;
+          } else {
+            skippedCount += 1;
+          }
         }
-        const asset = candidateToServiceAsset(cand);
-        let uniqueId = asset.id;
-        let suffix = 2;
-        while (usedIds.has(uniqueId)) {
-          uniqueId = `${asset.id}-${suffix++}`;
+        if (unmatchedCount > 0) {
+          warnings.push(
+            `已按服务器项目限定（${serverBoundServices.length} 个已绑定服务），忽略了 ${unmatchedCount} 个未在服务器登记的本地模块。`,
+          );
         }
-        asset.id = uniqueId;
-        usedIds.add(uniqueId);
-        existingKeys.add(key);
-        existing.push(asset);
-        addedCount += 1;
+        if (candidates.length === 0) {
+          warnings.push('该目录（深度 2 层内）未检测到 pom.xml 或 package.json。');
+        }
+      } else {
+        // No server configured yet: discover non-library services only
+        const existingKeys = new Set(
+          existing.map(
+            (s) =>
+              `${path.resolve(s.build.repoPath || '').toLowerCase()}::${(s.build.subModule || '').toLowerCase()}::${s.stack}`,
+          ),
+        );
+        const usedIds = new Set(existing.map((s) => s.id));
+
+        for (const cand of candidates) {
+          if (cand.libraryOnly) {
+            unmatchedCount += 1;
+            continue;
+          }
+          serviceNames.push(cand.name);
+          matchedRepos.add(cand.repoPath);
+          const key = `${path.resolve(cand.repoPath).toLowerCase()}::${(cand.subModule || '').toLowerCase()}::${cand.stack}`;
+          if (existingKeys.has(key)) {
+            skippedCount += 1;
+            continue;
+          }
+          const asset = candidateToServiceAsset(cand);
+          let uniqueId = asset.id;
+          let suffix = 2;
+          while (usedIds.has(uniqueId)) {
+            uniqueId = `${asset.id}-${suffix++}`;
+          }
+          asset.id = uniqueId;
+          usedIds.add(uniqueId);
+          existingKeys.add(key);
+          existing.push(asset);
+          addedCount += 1;
+        }
+        if (unmatchedCount > 0) {
+          warnings.push(`已自动跳过 ${unmatchedCount} 个纯公共库 / 非服务模块。`);
+        }
+        if (candidates.length === 0) {
+          warnings.push('该目录（深度 2 层内）未检测到 pom.xml 或 package.json，已将其记为默认工作目录。');
+        }
       }
 
       const nextDefaultRepo = cfg.dispatch.defaultRepoPath?.trim()
         ? cfg.dispatch.defaultRepoPath
-        : Array.from(discoveredRepos)[0] || path.resolve(cleanRoot);
+        : Array.from(matchedRepos)[0] || path.resolve(cleanRoot);
       const nextExtraRepos = Array.from(
         new Set(
-          [...(cfg.dispatch.extraRepoPaths || []), ...Array.from(discoveredRepos)]
+          [...(cfg.dispatch.extraRepoPaths || []), ...Array.from(matchedRepos)]
             .map((p) => p.trim())
             .filter(
               (p) =>
@@ -1622,7 +1684,9 @@ export class AgentiOrchestrator {
       this.store.addLog(
         'success',
         'system',
-        `自动扫描目录 ${cleanRoot}：发现 ${candidates.length} 个项目服务（新增 ${addedCount}，已存在 ${skippedCount}）`,
+        scopedToServer
+          ? `自动扫描目录 ${cleanRoot}（按服务器项目限定）：匹配 ${matchedCount} 个（新绑定 ${addedCount}，已绑定 ${skippedCount}，忽略 ${unmatchedCount} 个未登记模块）`
+          : `自动扫描目录 ${cleanRoot}：发现 ${candidates.length} 个项目服务（新增 ${addedCount}，已存在 ${skippedCount}，跳过公共库 ${unmatchedCount}）`,
       );
       this.emitState();
 
@@ -1632,11 +1696,11 @@ export class AgentiOrchestrator {
         discoveredCount: candidates.length,
         addedCount,
         skippedCount,
+        scopedToServer,
+        matchedCount,
+        unmatchedCount,
         serviceNames,
-        warnings:
-          candidates.length === 0
-            ? ['该目录（深度 2 层内）未检测到 pom.xml 或 package.json，已将其记为默认工作目录。']
-            : [],
+        warnings,
       };
     } catch (err) {
       return {

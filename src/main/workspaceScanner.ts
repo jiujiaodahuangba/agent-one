@@ -70,6 +70,21 @@ const LIBRARY_NAME_HINTS = [
   'facade',
   'starter',
   'parent',
+  'filter',
+  'meta',
+  'driver',
+  'dbsync',
+  'protocol',
+  'sink',
+  'store',
+  'adapter',
+  'parse',
+  'util',
+  'utils',
+  'framework',
+  'demo',
+  'test',
+  'example',
 ];
 
 function slugifyId(raw: string): string {
@@ -116,7 +131,80 @@ function isLikelyMavenLibrary(artifactId: string, pomXml: string): boolean {
   if (lower.endsWith('-server') || lower.endsWith('-service') || lower.endsWith('-app') || lower.endsWith('-web')) {
     return false;
   }
-  return LIBRARY_NAME_HINTS.some((hint) => lower === hint || lower.endsWith(`-${hint}`));
+  return LIBRARY_NAME_HINTS.some(
+    (hint) => lower === hint || lower.endsWith(`-${hint}`) || lower.endsWith(`.${hint}`),
+  );
+}
+
+function normalizeMatchKey(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/\.jar$/i, '')
+    .replace(/[-_.](\d+\.)*\d+(-snapshot|-release)?$/i, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Matches a locally discovered candidate against services already bound to a server.
+ * Used to scope workspace discovery strictly to real server-registered projects.
+ */
+export function matchCandidateToServerService(
+  candidate: DiscoveredServiceCandidate,
+  serverServices: ServiceAsset[],
+): ServiceAsset | null {
+  if (serverServices.length === 0) return null;
+  const candRepo = path.resolve(candidate.repoPath || '').toLowerCase();
+  const candSub = (candidate.subModule || '').toLowerCase();
+  const candSubBase = path.basename(candSub);
+  const candNameNorm = normalizeMatchKey(candidate.name);
+  const candSubNorm = normalizeMatchKey(candSubBase);
+
+  // 1. Exact repoPath + subModule + stack
+  for (const svc of serverServices) {
+    const svcRepo = svc.build.repoPath?.trim() ? path.resolve(svc.build.repoPath).toLowerCase() : '';
+    const svcSub = (svc.build.subModule || '').toLowerCase();
+    if (svcRepo && svcRepo === candRepo && svcSub === candSub && svc.stack === candidate.stack) {
+      return svc;
+    }
+  }
+
+  // 2. Match by start.sh jarName stem (highest-confidence deploy artifact match)
+  for (const svc of serverServices) {
+    const jarStem = normalizeMatchKey(svc.deploy?.dockerStartSh?.jarName || '');
+    if (!jarStem) continue;
+    if (jarStem === candNameNorm || (candSubNorm && jarStem === candSubNorm)) {
+      return svc;
+    }
+  }
+
+  // 3. Match by subModule when repo matches or service has no local repoPath yet
+  if (candSub) {
+    for (const svc of serverServices) {
+      const svcRepo = svc.build.repoPath?.trim() ? path.resolve(svc.build.repoPath).toLowerCase() : '';
+      const svcSub = (svc.build.subModule || '').toLowerCase();
+      if (svcSub && svcSub === candSub && (!svcRepo || svcRepo === candRepo)) {
+        return svc;
+      }
+    }
+  }
+
+  // 4. Match by normalized service name / start.sh serviceName when unbound locally
+  for (const svc of serverServices) {
+    const hasRepo = Boolean(svc.build.repoPath?.trim());
+    if (hasRepo && path.resolve(svc.build.repoPath).toLowerCase() !== candRepo) continue;
+    const names = [
+      svc.name,
+      svc.displayName || '',
+      svc.deploy?.dockerStartSh?.serviceName || '',
+    ]
+      .map(normalizeMatchKey)
+      .filter(Boolean);
+    if (names.includes(candNameNorm) || (candSubNorm && names.includes(candSubNorm))) {
+      return svc;
+    }
+  }
+
+  return null;
 }
 
 function detectPackageManager(dir: string): 'pnpm' | 'yarn' | 'npm' {

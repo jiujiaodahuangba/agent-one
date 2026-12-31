@@ -141,9 +141,10 @@ export function AgentSetupView({
       } else {
         setNotice({
           tone: res.warnings.length > 0 ? 'warn' : 'success',
-          text:
-            res.discoveredCount > 0
-              ? `自动发现 ${res.discoveredCount} 个项目服务（新增 ${res.addedCount}，已存在 ${res.skippedCount}）：${res.serviceNames.slice(0, 8).join('、')}`
+          text: res.scopedToServer
+            ? `已按服务器项目限定：匹配 ${res.matchedCount ?? 0} 个服务器服务（新绑定 ${res.addedCount}，已绑定 ${res.skippedCount}），忽略 ${res.unmatchedCount ?? 0} 个未在服务器登记的本地模块。`
+            : res.discoveredCount > 0
+              ? `自动发现 ${res.discoveredCount} 个项目服务（新增 ${res.addedCount}，已存在 ${res.skippedCount}${res.unmatchedCount ? `，跳过公共库 ${res.unmatchedCount}` : ''}）：${res.serviceNames.slice(0, 8).join('、')}`
               : res.warnings[0] || `已将 ${res.rootDir} 记为工作区目录`,
         });
       }
