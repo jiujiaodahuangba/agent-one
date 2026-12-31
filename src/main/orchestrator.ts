@@ -2195,6 +2195,19 @@ export class AgentiOrchestrator {
           changed = true;
         }
       } else if (task.status === 'stopped' && state.status === 'completed') {
+        const lastApproval = this.policyGate
+          .listApprovals()
+          .filter((a) => a.taskId === task.id)
+          .sort((a, b) => (b.decidedAt || b.createdAt).localeCompare(a.decidedAt || a.createdAt))[0];
+        const stoppedOnlyByDismiss =
+          lastApproval?.status === 'expired' &&
+          Boolean(lastApproval.userNote?.includes('用户已忽略'));
+        if (stoppedOnlyByDismiss) {
+          task.status = 'completed';
+          task.phase = 'completed';
+          task.error = undefined;
+          changed = true;
+        }
         // Keep user-initiated 'stopped' label unless T3 actually starts running again
         this.lastActivityAtByTask.delete(task.id);
         this.stopT3Watcher(task.id);
@@ -2748,8 +2761,9 @@ export class AgentiOrchestrator {
         .listApprovals()
         .some((a) => a.taskId === task.id && a.status === 'pending');
       if (!stillPending && task.status === 'waiting_approval') {
-        task.status = 'stopped';
-        task.phase = 'stopped';
+        task.status = 'completed';
+        task.phase = 'completed';
+        task.error = undefined;
         this.lastActivityAtByTask.delete(task.id);
         this.dispatchQueue.releaseExternal(task.id);
       }
@@ -2757,6 +2771,9 @@ export class AgentiOrchestrator {
       this.store.upsertTask(task);
     }
     this.emitState();
+    if (task && task.agentKind === 't3' && task.sessionId) {
+      void this.refreshTask(task.id);
+    }
     return { ok: true };
   }
 
