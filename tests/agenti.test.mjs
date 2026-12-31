@@ -33,6 +33,7 @@ const sqlGuardMod = await import('../dist-electron/main/env-tools/sqlGuard.js');
 const httpVerifyMod = await import('../dist-electron/main/env-tools/httpVerify.js');
 const caseSearchMod = await import('../dist-electron/shared/caseSearch.js');
 const metricsMod = await import('../dist-electron/shared/agentMetrics.js');
+const llmMod = await import('../dist-electron/main/llmHelper.js');
 
 const {
   DEFAULT_SAFETY_GATES,
@@ -68,6 +69,14 @@ const { validateReadOnlySql, validateReadOnlyRedisCommand, clampRowLimit } =
 const { runHttpVerifyProbe, isUrlAllowedForVerify } = httpVerifyMod.default || httpVerifyMod;
 const { searchSimilarHistoricalCases } = caseSearchMod.default || caseSearchMod;
 const { selectScopedMemoriesForTask, computeAgentDeliveryMetrics } = metricsMod.default || metricsMod;
+const {
+  normalizeLlmEndpoint,
+  requestLlmChat,
+  enhanceTriageWithLlm,
+  summarizeErrorLogWithLlm,
+  extractMemoryWithLlm,
+  polishHandoffNoteWithLlm,
+} = llmMod.default || llmMod;
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `agenti-test-${prefix}-`));
@@ -2462,4 +2471,241 @@ test('Scoped memory isolates services, delivery prompt redacts DB passwords by d
   assert.equal(enrichedDecision.shouldDispatch, true);
   assert.equal(enrichedDecision.matchedService?.id, 'svc-order');
   assert.equal(enrichedDecision.workMode, 'worktree-fix');
+});
+
+// ============================================================================
+// 19. Lightweight Read-Only LLM Decision Layer (OpenAI-compat + Anthropic + Guardrails)
+// ============================================================================
+test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, redacts API keys, and enforces triage safety guardrails', async () => {
+  const http = await import('node:http');
+
+  assert.equal(
+    normalizeLlmEndpoint('https://api.deepseek.com', 'openai-compatible'),
+    'https://api.deepseek.com/v1/chat/completions',
+  );
+  assert.equal(
+    normalizeLlmEndpoint('https://api.deepseek.com/v1/', 'openai-compatible'),
+    'https://api.deepseek.com/v1/chat/completions',
+  );
+  assert.equal(
+    normalizeLlmEndpoint('https://dashscope.aliyuncs.com/compatible-mode/v1', 'openai-compatible'),
+    'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+  );
+  assert.equal(
+    normalizeLlmEndpoint('https://api.anthropic.com', 'anthropic'),
+    'https://api.anthropic.com/v1/messages',
+  );
+  assert.throws(() => normalizeLlmEndpoint('file:///etc/passwd', 'openai-compatible'));
+
+  let serverMode = 'openai-triage-downgrade';
+  let sawResponseFormatRetry = false;
+  let lastAuth = '';
+  const secretKey = 'sk-test-secret-999999';
+
+  const srv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      lastAuth = String(req.headers.authorization || req.headers['x-api-key'] || '');
+
+      if (serverMode === '401') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: `Invalid key ${secretKey}` }));
+        return;
+      }
+
+      if (serverMode === 'retry-no-rf' && body.response_format) {
+        sawResponseFormatRetry = true;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'response_format is not supported' }));
+        return;
+      }
+
+      if (req.url === '/v1/messages') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            content: [{ type: 'text', text: '已定位空指针并完成修复发版，请复测。' }],
+            usage: { input_tokens: 12, output_tokens: 10 },
+          }),
+        );
+        return;
+      }
+
+      let content = 'OK';
+      if (serverMode === 'openai-triage-downgrade') {
+        content = JSON.stringify({
+          matchedServiceId: 'svc-pay',
+          confidence: 'high',
+          needHumanConfirm: true,
+          reason: '涉及生产金额口径调整，需人工确认',
+        });
+      } else if (serverMode === 'openai-triage-match') {
+        content = JSON.stringify({
+          matchedServiceId: 'svc-pay',
+          confidence: 'high',
+          needHumanConfirm: false,
+          reason: '报错栈明确属于支付服务',
+        });
+      } else if (serverMode === 'log-summary') {
+        content = '数据库连接池耗尽导致请求超时\n建议检查最大连接数与慢 SQL';
+      } else if (serverMode === 'memory' || serverMode === 'retry-no-rf') {
+        content = JSON.stringify({
+          rules: [
+            { rule: '涉及支付金额改动必须先人工确认', category: 'workflow', reason: '风控约束' },
+            { rule: '已存在的旧规则', category: 'general', reason: '重复项过滤' },
+          ],
+        });
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content } }],
+          usage: { prompt_tokens: 20, completion_tokens: 15, total_tokens: 35 },
+        }),
+      );
+    });
+  });
+
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  const baseLlm = {
+    enabled: true,
+    protocol: 'openai-compatible',
+    baseUrl,
+    apiKey: secretKey,
+    model: 'mock-model',
+    enableForTriage: true,
+    enableForLogSummary: true,
+    enableForMemoryExtract: true,
+    enableForNotePolish: true,
+    timeoutMs: 5000,
+  };
+
+  try {
+    // 1. Key redaction on HTTP 401
+    serverMode = '401';
+    const errRes = await requestLlmChat(baseLlm, { user: 'ping' });
+    assert.equal(errRes.ok, false);
+    assert.ok(!String(errRes.error || '').includes(secretKey), 'API key must be redacted from errors');
+
+    // 2. Triage safety guardrail: needHumanConfirm downgrades to analyze-only
+    const fakeCfg = {
+      llm: baseLlm,
+      services: [
+        {
+          id: 'svc-pay',
+          name: 'pay-service',
+          enabled: true,
+          stack: 'maven',
+          build: { stack: 'maven', repoPath: '/tmp/pay' },
+        },
+      ],
+      rules: [],
+      autonomy: { autoTriageNewIssues: true },
+      policy: {
+        allowAutonomousExecution: false,
+        defaultAutonomyLevel: 'approve-before-release',
+        gates: DEFAULT_SAFETY_GATES,
+      },
+      dispatch: { defaultMode: 'worktree-fix' },
+    };
+    const fakeIssue = {
+      key: 's:1',
+      externalId: '1',
+      sourceId: 's',
+      sourceName: 'ZT',
+      sourceKind: 'zentao',
+      projectName: 'P',
+      title: '结算异常',
+      status: 'active',
+      priority: '1',
+      assignee: 'dev',
+      openedDate: '2026-12-31',
+      webUrl: '',
+    };
+    const baseDecision = {
+      shouldDispatch: true,
+      confidence: 'medium',
+      workMode: 'worktree-fix',
+      autonomyLevel: 'approve-before-release',
+      reason: 'rule match',
+    };
+
+    serverMode = 'openai-triage-downgrade';
+    const downgraded = await enhanceTriageWithLlm(fakeIssue, undefined, fakeCfg, baseDecision);
+    assert.equal(downgraded.workMode, 'analyze-only');
+    assert.equal(downgraded.autonomyLevel, 'analyze-only');
+    assert.equal(downgraded.matchedService?.id, 'svc-pay');
+
+    // 3. Even when LLM says high confidence & no confirm, global switch OFF prevents escalation
+    serverMode = 'openai-triage-match';
+    const capped = await enhanceTriageWithLlm(fakeIssue, undefined, fakeCfg, {
+      shouldDispatch: false,
+      confidence: 'low',
+      workMode: 'analyze-only',
+      autonomyLevel: 'analyze-only',
+      reason: 'unmatched',
+    });
+    assert.equal(capped.shouldDispatch, true);
+    assert.equal(capped.autonomyLevel, 'analyze-only');
+    assert.equal(lastAuth, `Bearer ${secretKey}`);
+
+    // 4. Log summary prepends [AI 摘要] and preserves fallback line
+    serverMode = 'log-summary';
+    const logOut = await summarizeErrorLogWithLlm(
+      'pay-service',
+      'ERROR Connection pool exhausted while acquiring JDBC connection',
+      'ERROR Connection pool exhausted',
+      baseLlm,
+    );
+    assert.match(logOut, /\[AI 摘要\]/);
+    assert.match(logOut, /ERROR Connection pool exhausted/);
+
+    // 5. Memory extract retries without response_format on HTTP 400 and deduplicates
+    serverMode = 'retry-no-rf';
+    const mems = await extractMemoryWithLlm(
+      '以后涉及支付金额改动必须先人工确认',
+      'approval_note',
+      { existingMemory: '- 已存在的旧规则' },
+      baseLlm,
+    );
+    assert.equal(sawResponseFormatRetry, true);
+    assert.equal(mems.length, 1);
+    assert.equal(mems[0].category, 'workflow');
+
+    // 6. Anthropic protocol & note polish disabled guard
+    const disabledPolish = await polishHandoffNoteWithLlm(
+      { action: 'resolve', issueExternalId: '1', issueTitle: 'T' },
+      { ...baseLlm, enabled: false },
+    );
+    assert.equal(disabledPolish.ok, false);
+
+    const antRes = await polishHandoffNoteWithLlm(
+      {
+        action: 'resolve',
+        issueExternalId: '1',
+        issueTitle: '空指针修复',
+        taskSummary: '已完成修复并发布',
+      },
+      { ...baseLlm, protocol: 'anthropic', baseUrl: `http://127.0.0.1:${port}` },
+    );
+    assert.equal(antRes.ok, true);
+    assert.match(antRes.note, /空指针/);
+    assert.equal(lastAuth, secretKey);
+
+    // 7. Graceful fallback on unreachable server
+    const fallbackLog = await summarizeErrorLogWithLlm(
+      'pay-service',
+      'ERROR timeout on downstream service call',
+      'RAW_FALLBACK_LINE',
+      { ...baseLlm, baseUrl: 'http://127.0.0.1:1/v1', timeoutMs: 3000 },
+    );
+    assert.equal(fallbackLog, 'RAW_FALLBACK_LINE');
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
 });

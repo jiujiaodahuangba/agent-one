@@ -1129,6 +1129,9 @@ export function InboxView({
           initialAction={handoffAction}
           taskId={activeTask?.id}
           workflowPrefs={workflowPrefs}
+          llmNotePolishReady={Boolean(
+            config.llm?.enabled && config.llm?.enableForNotePolish && config.llm?.apiKey?.trim(),
+          )}
           onClose={() => setHandoffAction(null)}
           onCompleted={(msg) => setNotice({ tone: 'success', text: msg })}
           onDispatchedToTask={(tid) => onOpenTask(tid)}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bot, CheckCircle2, ExternalLink, Loader2, Send, UserPlus } from 'lucide-react';
+import { Bot, CheckCircle2, ExternalLink, Loader2, Send, Sparkles, UserPlus } from 'lucide-react';
 import type {
   IssueHandoffAction,
   IssueItem,
@@ -14,6 +14,7 @@ export function IssueHandoffModal({
   initialAction,
   taskId,
   workflowPrefs,
+  llmNotePolishReady = false,
   onClose,
   onCompleted,
   onDispatchedToTask,
@@ -22,6 +23,7 @@ export function IssueHandoffModal({
   initialAction: IssueHandoffAction;
   taskId?: string;
   workflowPrefs: WorkflowPreferences;
+  llmNotePolishReady?: boolean;
   onClose: () => void;
   onCompleted: (msg: string) => void;
   onDispatchedToTask?: (taskId: string) => void;
@@ -37,6 +39,7 @@ export function IssueHandoffModal({
   const [resolvedBuild, setResolvedBuild] = useState('trunk');
   const [consumed, setConsumed] = useState(workflowPrefs.lastConsumed || '0.5');
   const [comment, setComment] = useState('');
+  const [polishing, setPolishing] = useState(false);
   const [closeIssue, setCloseIssue] = useState(true);
 
   useEffect(() => {
@@ -362,9 +365,46 @@ export function IssueHandoffModal({
           )}
 
           <div className="field">
-            <label className="field-label">
-              流转备注 / 补充要点（交给 AI 时可留空由 AI 自动撰写明确备注；直接提交时必填）
-            </label>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <label className="field-label" style={{ marginBottom: 0 }}>
+                流转备注 / 补充要点（交给 AI 时可留空由 AI 自动撰写明确备注；直接提交时必填）
+              </label>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ height: 24, padding: '0 8px', fontSize: 11.5, flexShrink: 0 }}
+                disabled={!llmNotePolishReady || polishing}
+                title={
+                  llmNotePolishReady
+                    ? '使用轻量辅助大模型根据当前缺陷与处理摘要生成/润色备注'
+                    : '请先在「设置 → 执行引擎」启用轻量辅助大模型 API Key'
+                }
+                onClick={async () => {
+                  setPolishing(true);
+                  setError('');
+                  try {
+                    const res = await window.agenti.polishHandoffNote({
+                      issueKey: issue.key,
+                      taskId,
+                      action,
+                      assignedToLabel: selectedUserLabel || undefined,
+                      resolution: action === 'resolve' ? resolution : undefined,
+                      draftComment: comment.trim() || undefined,
+                    });
+                    if (!res.ok || !res.note) {
+                      setError(res.error || 'AI 润色失败');
+                      return;
+                    }
+                    setComment(res.note);
+                  } finally {
+                    setPolishing(false);
+                  }
+                }}
+              >
+                {polishing ? <Loader2 size={11} className="spin" /> : <Sparkles size={11} />}
+                {polishing ? '润色中...' : 'AI 润色'}
+              </button>
+            </div>
             <textarea
               className="textarea"
               rows={5}

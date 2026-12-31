@@ -37,6 +37,7 @@ import type {
   IssueSourceConfig,
   IssueUserOption,
   IssueWorkflowMeta,
+  MemorySuggestion,
   MonitorStatus,
   RoutePolicyRule,
   ServerConnectionConfig,
@@ -55,6 +56,13 @@ import {
   syncBridgeToStableUserDir,
   verifyOrAutoRegisterAgentMcp,
 } from './agent-runtime/mcpRegistrar';
+import {
+  enhanceTriageWithLlm,
+  extractMemoryWithLlm,
+  isLlmConfigured,
+  polishHandoffNoteWithLlm,
+  summarizeErrorLogWithLlm,
+} from './llmHelper';
 import {
   extractErrorHighlightFromLogs,
   extractMemoryCandidatesFromText,
@@ -598,12 +606,22 @@ export class AgentiOrchestrator {
     if (existingTask && existingTask.status !== 'failed') return;
 
     let decision = triageIncomingIssue(issue, cfg);
-    // Stage 1 detail enrichment: when shallow list fields yield low confidence, fetch full detail (comments/steps/screenshots) before deciding
-    if (decision.shouldDispatch && decision.confidence === 'low') {
-      const detail = await this.getIssueDetail(issue.key).catch(() => undefined);
-      if (detail) {
+    let detail: IssueDetail | undefined;
+    const shouldEnrichForRules = decision.shouldDispatch && decision.confidence === 'low';
+    const shouldTryLlm =
+      isLlmConfigured(cfg.llm) &&
+      cfg.llm.enableForTriage &&
+      (Boolean(cfg.autonomy?.autoTriageNewIssues) || Boolean(decision.matchedRule?.autoTriggerOnNewIssue)) &&
+      (!decision.shouldDispatch || decision.confidence !== 'high' || decision.workMode === 'analyze-only');
+    // Stage 1 detail enrichment: fetch full detail before low-confidence rules or LLM triage
+    if (shouldEnrichForRules || shouldTryLlm) {
+      detail = await this.getIssueDetail(issue.key).catch(() => undefined);
+      if (detail && shouldEnrichForRules) {
         decision = triageIncomingIssue(issue, cfg, detail);
       }
+    }
+    if (shouldTryLlm) {
+      decision = await enhanceTriageWithLlm(issue, detail, cfg, decision);
     }
     if (!decision.shouldDispatch) return;
 
@@ -1000,6 +1018,14 @@ export class AgentiOrchestrator {
               try {
                 tailLog = await this.fetchServiceLogs(svc, 80);
                 errorHighlight = extractErrorHighlightFromLogs(tailLog);
+                if (isLlmConfigured(cfg.llm) && cfg.llm.enableForLogSummary) {
+                  errorHighlight = await summarizeErrorLogWithLlm(
+                    svc.name,
+                    tailLog,
+                    errorHighlight,
+                    cfg.llm,
+                  );
+                }
               } catch {
                 // ignore log fetch error; still surface the outage alert
               }
@@ -1136,29 +1162,95 @@ export class AgentiOrchestrator {
   ): void {
     const cfg = this.store.getConfig();
     if (cfg.autonomy?.autoExtractMemory === false) return;
-    const existingRules = this.store.getMemorySuggestions().map((s) => s.rule);
-    const candidates = extractMemoryCandidatesFromText(text, {
-      source,
-      existingMemory: cfg.agentMemory || '',
-      existingSuggestionRules: existingRules,
-    });
-    if (candidates.length === 0) return;
 
-    let added = 0;
-    for (const cand of candidates) {
-      const res = this.store.addMemorySuggestion({
-        rule: cand.rule,
-        category: cand.category,
-        reason: cand.reason,
-        sourceTaskId: taskId,
-        applyImmediately: false,
+    const persistCandidates = (
+      candidates: Array<{ rule: string; category: MemorySuggestion['category']; reason: string }>,
+    ) => {
+      if (candidates.length === 0) return;
+      let added = 0;
+      for (const cand of candidates) {
+        const res = this.store.addMemorySuggestion({
+          rule: cand.rule,
+          category: cand.category,
+          reason: cand.reason,
+          sourceTaskId: taskId,
+          applyImmediately: false,
+        });
+        if (res.suggestion) added += 1;
+      }
+      if (added > 0) {
+        this.store.addLog('info', 'agent', `已从对话/审批中自动提炼 ${added} 条 Agent 记忆建议，待确认采纳`);
+        this.emitState();
+      }
+    };
+
+    const runRegexFallback = () => {
+      const existingRules = this.store.getMemorySuggestions().map((s) => s.rule);
+      const candidates = extractMemoryCandidatesFromText(text, {
+        source,
+        existingMemory: this.store.getConfig().agentMemory || '',
+        existingSuggestionRules: existingRules,
       });
-      if (res.suggestion) added += 1;
+      persistCandidates(candidates);
+    };
+
+    if (isLlmConfigured(cfg.llm) && cfg.llm.enableForMemoryExtract) {
+      const existingRules = this.store.getMemorySuggestions().map((s) => s.rule);
+      void extractMemoryWithLlm(
+        text,
+        source,
+        {
+          existingMemory: cfg.agentMemory || '',
+          existingSuggestionRules: existingRules,
+        },
+        cfg.llm,
+      )
+        .then((llmCandidates) => {
+          if (llmCandidates === null) {
+            runRegexFallback();
+          } else {
+            persistCandidates(llmCandidates);
+          }
+        })
+        .catch(() => runRegexFallback());
+      return;
     }
-    if (added > 0) {
-      this.store.addLog('info', 'agent', `已从对话/审批中自动提炼 ${added} 条 Agent 记忆建议，待确认采纳`);
-      this.emitState();
-    }
+
+    runRegexFallback();
+  }
+
+  async polishHandoffNote(params: {
+    issueKey: string;
+    taskId?: string;
+    action: 'resolve' | 'assign';
+    assignedToLabel?: string;
+    resolution?: string;
+    draftComment?: string;
+  }): Promise<{ ok: boolean; note?: string; error?: string }> {
+    const cfg = this.store.getConfig();
+    const issue = this.store.getIssue(params.issueKey);
+    if (!issue) return { ok: false, error: `未找到缺陷: ${params.issueKey}` };
+    const linkedTask =
+      (params.taskId ? this.store.getTask(params.taskId) : undefined) ||
+      this.store.getTasks().find((t) => t.issueKey === params.issueKey);
+    const lastAssistant = linkedTask?.messages
+      .slice()
+      .reverse()
+      .find((m) => m.role === 'assistant')?.text;
+    const taskSummary = [lastAssistant, linkedTask?.summary].filter(Boolean).join('\n').slice(0, 700);
+    return polishHandoffNoteWithLlm(
+      {
+        action: params.action,
+        issueExternalId: issue.externalId,
+        issueTitle: issue.title,
+        issueDescription: issue.description,
+        taskSummary,
+        assignedToLabel: params.assignedToLabel,
+        resolution: params.resolution,
+        draftComment: params.draftComment,
+      },
+      cfg.llm,
+    );
   }
 
   acceptMemorySuggestion(suggestionId: string): { ok: boolean } {

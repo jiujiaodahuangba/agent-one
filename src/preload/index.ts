@@ -62,6 +62,8 @@ const api: AgentiApi = {
   getRepoFileDiff: (params) => ipcRenderer.invoke('agenti:getRepoFileDiff', params),
   checkAgentsHealth: (agents, options) =>
     ipcRenderer.invoke('agenti:checkAgentsHealth', agents, options),
+  testLlmConnection: (llm) => ipcRenderer.invoke('agenti:testLlmConnection', llm),
+  polishHandoffNote: (params) => ipcRenderer.invoke('agenti:polishHandoffNote', params),
   onAgentHealthUpdated: (cb: (items: AgentHealthStatus[]) => void) => {
     const h = (_e: Electron.IpcRendererEvent, items: AgentHealthStatus[]) => cb(items);
     ipcRenderer.on('agenti:agentHealthUpdated', h);

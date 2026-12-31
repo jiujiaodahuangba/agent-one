@@ -1,5 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bot, CheckCircle2, FolderOpen, Plus, RefreshCw, RotateCcw, Save, Trash2, XCircle } from 'lucide-react';
+import {
+  Bot,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
 import { createDefaultAgents } from '../../shared/agentDefaults';
 import type {
   AgentConfig,
@@ -7,8 +21,61 @@ import type {
   AgentOptionItem,
   AgentiSnapshot,
   AppConfig,
+  LlmHelperConfig,
+  LlmProtocol,
 } from '../../shared/types';
-import { NoticeBanner, StatusPill, ToggleSwitch } from './UiPrimitives';
+import { NoticeBanner, SettingsList, SettingsRow, StatusPill, ToggleSwitch } from './UiPrimitives';
+
+const DEFAULT_LLM_CONFIG: LlmHelperConfig = {
+  enabled: false,
+  protocol: 'openai-compatible',
+  baseUrl: 'https://api.deepseek.com/v1',
+  apiKey: '',
+  model: 'deepseek-chat',
+  enableForTriage: true,
+  enableForLogSummary: true,
+  enableForMemoryExtract: true,
+  enableForNotePolish: true,
+  timeoutMs: 15_000,
+};
+
+const LLM_PRESETS: ReadonlyArray<{
+  label: string;
+  protocol: LlmProtocol;
+  baseUrl: string;
+  model: string;
+}> = [
+  {
+    label: 'DeepSeek',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+  },
+  {
+    label: 'OpenAI',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+  },
+  {
+    label: '通义千问',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+  },
+  {
+    label: '智谱 GLM',
+    protocol: 'openai-compatible',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-flash',
+  },
+  {
+    label: 'Anthropic',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    model: 'claude-3-5-haiku-latest',
+  },
+];
 
 function renderGroupedModelOptions(models: AgentOptionItem[]) {
   const ungrouped: AgentOptionItem[] = [];
@@ -61,7 +128,36 @@ export function AgentsView({
   const [draft, setDraft] = useState<AppConfig>(snapshot.config);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showLlmKey, setShowLlmKey] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [llmTestResult, setLlmTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
+
+  const llmDraft: LlmHelperConfig = {
+    ...DEFAULT_LLM_CONFIG,
+    ...(draft.llm || {}),
+  };
+
+  const updateLlm = (patch: Partial<LlmHelperConfig>) => {
+    setLlmTestResult(null);
+    mutate((c) => ({
+      ...c,
+      llm: { ...DEFAULT_LLM_CONFIG, ...(c.llm || {}), ...patch },
+    }));
+  };
+
+  const handleTestLlm = async () => {
+    setTestingLlm(true);
+    setLlmTestResult(null);
+    try {
+      const res = await window.agenti.testLlmConnection(llmDraft);
+      setLlmTestResult({ ok: res.ok, text: res.message || res.error || (res.ok ? '连接成功' : '连接失败') });
+    } catch (err) {
+      setLlmTestResult({ ok: false, text: (err as Error).message || '探测异常' });
+    } finally {
+      setTestingLlm(false);
+    }
+  };
 
   useEffect(() => {
     if (!dirty) setDraft(snapshot.config);
@@ -175,6 +271,172 @@ export function AgentsView({
 
       <div className="view-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {notice && <NoticeBanner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />}
+
+        {/* Lightweight Decision-Layer LLM API Key Card */}
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card-header" style={{ marginBottom: 0, alignItems: 'center' }}>
+            <div style={{ minWidth: 0 }}>
+              <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                <Sparkles size={15} style={{ color: 'var(--accent-text)' }} />
+                轻量辅助大模型（API Key · 只读决策层）
+                {llmDraft.enabled && llmDraft.apiKey?.trim() ? (
+                  <StatusPill tone="success">已启用 · {llmDraft.model || '未填模型'}</StatusPill>
+                ) : llmDraft.enabled ? (
+                  <StatusPill tone="warn">待填写 API Key</StatusPill>
+                ) : (
+                  <StatusPill tone="neutral">未启用</StatusPill>
+                )}
+              </h3>
+              <p className="card-desc">
+                仅用于缺陷自动分诊、异常日志摘要、记忆规则提炼与流转备注润色（不改代码、不替代 CLI 执行器；失败或未配置自动回退规则引擎）。API Key 经系统钥匙串加密保存。
+              </p>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={testingLlm || !llmDraft.apiKey?.trim() || !llmDraft.baseUrl?.trim()}
+                onClick={() => void handleTestLlm()}
+              >
+                <KeyRound size={12} />
+                {testingLlm ? '测试中...' : '测试连通性'}
+              </button>
+              <ToggleSwitch
+                checked={llmDraft.enabled}
+                onChange={(v) => updateLlm({ enabled: v })}
+              />
+            </div>
+          </div>
+
+          {llmTestResult && (
+            <NoticeBanner
+              tone={llmTestResult.ok ? 'success' : 'error'}
+              text={llmTestResult.text}
+              onDismiss={() => setLlmTestResult(null)}
+            />
+          )}
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)', marginRight: 2 }}>快捷预设</span>
+            {LLM_PRESETS.map((preset) => {
+              const matched =
+                llmDraft.protocol === preset.protocol &&
+                llmDraft.baseUrl.replace(/\/+$/, '') === preset.baseUrl;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className={`btn btn-sm ${matched ? 'btn-primary' : ''}`}
+                  style={{ height: 24, padding: '0 9px', fontSize: 11.5 }}
+                  onClick={() =>
+                    updateLlm({
+                      protocol: preset.protocol,
+                      baseUrl: preset.baseUrl,
+                      model: preset.model,
+                    })
+                  }
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid-2" style={{ gap: 10 }}>
+            <div className="field">
+              <label className="field-label">接口协议</label>
+              <select
+                className="select select-sm"
+                value={llmDraft.protocol}
+                onChange={(e) => updateLlm({ protocol: e.target.value as LlmProtocol })}
+              >
+                <option value="openai-compatible">OpenAI 兼容 (/chat/completions)</option>
+                <option value="anthropic">Anthropic (/v1/messages)</option>
+              </select>
+            </div>
+            <div className="field">
+              <label className="field-label">模型名称 (Model)</label>
+              <input
+                className="input input-sm mono"
+                placeholder="例如：deepseek-chat / gpt-4o-mini / qwen-plus"
+                value={llmDraft.model}
+                onChange={(e) => updateLlm({ model: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label">Base URL</label>
+              <input
+                className="input input-sm mono"
+                placeholder="https://api.deepseek.com/v1"
+                value={llmDraft.baseUrl}
+                onChange={(e) => updateLlm({ baseUrl: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label">API Key（本地加密存储，不导出明文）</label>
+              <div style={{ display: 'flex', gap: 5 }}>
+                <input
+                  className="input input-sm mono"
+                  type={showLlmKey ? 'text' : 'password'}
+                  placeholder="sk-..."
+                  value={llmDraft.apiKey || ''}
+                  onChange={(e) => updateLlm({ apiKey: e.target.value })}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title={showLlmKey ? '隐藏 Key' : '显示 Key'}
+                  onClick={() => setShowLlmKey((v) => !v)}
+                >
+                  {showLlmKey ? <EyeOff size={13} /> : <Eye size={13} />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <SettingsList grid>
+            <SettingsRow
+              title="缺陷自动分诊"
+              description="低置信度或模糊缺陷自动调用模型判断归属与风险"
+              control={
+                <ToggleSwitch
+                  checked={llmDraft.enableForTriage}
+                  onChange={(v) => updateLlm({ enableForTriage: v })}
+                />
+              }
+            />
+            <SettingsRow
+              title="异常日志摘要"
+              description="服务巡检告警时总结最可能根因并附原始关键报错行"
+              control={
+                <ToggleSwitch
+                  checked={llmDraft.enableForLogSummary}
+                  onChange={(v) => updateLlm({ enableForLogSummary: v })}
+                />
+              }
+            />
+            <SettingsRow
+              title="记忆规则提炼"
+              description="从对话纠正与审批反馈中提取可长期复用的团队习惯"
+              control={
+                <ToggleSwitch
+                  checked={llmDraft.enableForMemoryExtract}
+                  onChange={(v) => updateLlm({ enableForMemoryExtract: v })}
+                />
+              }
+            />
+            <SettingsRow
+              title="流转备注润色"
+              description="在修复 / 指派弹窗内一键生成简洁准确的流转说明"
+              control={
+                <ToggleSwitch
+                  checked={llmDraft.enableForNotePolish}
+                  onChange={(v) => updateLlm({ enableForNotePolish: v })}
+                />
+              }
+            />
+          </SettingsList>
+        </div>
 
         {draft.agents.map((agent, idx) => {
           const h = healthMap[agent.id];

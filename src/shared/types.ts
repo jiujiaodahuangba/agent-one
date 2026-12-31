@@ -1150,6 +1150,31 @@ export interface AgentMcpCheckResult {
   message: string;
 }
 
+export type LlmProtocol = 'openai-compatible' | 'anthropic';
+
+export interface LlmHelperConfig {
+  enabled: boolean;
+  /** OpenAI-compatible (/chat/completions) or Anthropic (/v1/messages) */
+  protocol: LlmProtocol;
+  baseUrl: string;
+  /** Encrypted via Electron safeStorage at rest; stripped on secretless export */
+  apiKey?: string;
+  model: string;
+  enableForTriage: boolean;
+  enableForLogSummary: boolean;
+  enableForMemoryExtract: boolean;
+  enableForNotePolish: boolean;
+  timeoutMs?: number;
+}
+
+export interface LlmConnectionTestResult {
+  ok: boolean;
+  message: string;
+  latencyMs?: number;
+  model?: string;
+  error?: string;
+}
+
 export interface AppConfig {
   sources: IssueSourceConfig[];
   agents: AgentConfig[];
@@ -1158,6 +1183,8 @@ export interface AppConfig {
   services: ServiceAsset[];
   rules: RoutePolicyRule[];
   environments: ProjectEnvProfile[];
+  /** Optional lightweight read-only LLM API helper (triage, log summary, memory extract, note polish) */
+  llm?: LlmHelperConfig;
   /** Freeform natural-language preferences & team conventions (CLAUDE.md-style global memory) */
   agentMemory?: string;
   /** Scoped structured memory entries (global / service / repo / source) */
@@ -1515,6 +1542,15 @@ export interface AgentiApi {
     agents?: AgentConfig[],
     options?: { force?: boolean },
   ) => Promise<AgentHealthStatus[]>;
+  testLlmConnection: (llm: LlmHelperConfig) => Promise<LlmConnectionTestResult>;
+  polishHandoffNote: (params: {
+    issueKey: string;
+    taskId?: string;
+    action: IssueHandoffAction;
+    assignedToLabel?: string;
+    resolution?: string;
+    draftComment?: string;
+  }) => Promise<{ ok: boolean; note?: string; error?: string }>;
   onAgentHealthUpdated: (cb: (items: AgentHealthStatus[]) => void) => () => void;
   getMcpRegistrationStatus: () => Promise<McpClientRegistrationStatus[]>;
   registerMcpClient: (

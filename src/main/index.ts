@@ -18,6 +18,7 @@ import type {
   AgentConfig,
   AppConfig,
   IssueSourceConfig,
+  LlmHelperConfig,
   McpClientRegistrationStatus,
   ResolvedTheme,
   ServerConnectionConfig,
@@ -37,6 +38,7 @@ import {
   getLegacyTmpMediaCacheRoot,
   getMediaCacheRoot,
 } from './issue-sources/sourceManager';
+import { testLlmConnection } from './llmHelper';
 import { AgentiOrchestrator } from './orchestrator';
 import { AppStore } from './store';
 import { ToastManager } from './toastWindow';
@@ -658,6 +660,15 @@ function registerIpcHandlers(): void {
       });
     },
   );
+
+  ipcMain.handle('agenti:testLlmConnection', (e, llm: LlmHelperConfig) => {
+    assertTrustedSender(e);
+    return testLlmConnection(llm);
+  });
+  ipcMain.handle('agenti:polishHandoffNote', (e, params) => {
+    assertTrustedSender(e);
+    return orchestrator!.polishHandoffNote(params);
+  });
 
   // MCP Registration & Autonomous Agent Controls (A/B/C/D)
   ipcMain.handle('agenti:getMcpRegistrationStatus', () =>

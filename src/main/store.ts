@@ -17,6 +17,7 @@ import type {
   IssueSourceConfig,
   IssueTimelineEvent,
   IssueUserOption,
+  LlmHelperConfig,
   LogEntry,
   MemoryEntry,
   MemoryScope,
@@ -29,6 +30,7 @@ import type {
   TaskDeploymentRecord,
   WorkflowPreferences,
 } from '../shared/types';
+import { createDefaultLlmConfig } from './llmHelper';
 import { appendRuleToAgentMemory, isDuplicateMemoryRule } from './memoryExtractor';
 
 const ENC_PREFIX = 'enc:v1:';
@@ -98,6 +100,7 @@ export function createDefaultConfig(): AppConfig {
     services: [],
     rules: [],
     environments: [],
+    llm: createDefaultLlmConfig(),
     agentMemory: '',
     memoryEntries: [],
     autonomy: {
@@ -223,6 +226,24 @@ function encryptEnvProfile(p: ProjectEnvProfile): ProjectEnvProfile {
   };
 }
 
+function decryptLlm(llm?: Partial<LlmHelperConfig>): LlmHelperConfig {
+  const def = createDefaultLlmConfig();
+  return {
+    ...def,
+    ...(llm || {}),
+    apiKey: llm?.apiKey ? decryptSecret(llm.apiKey) : '',
+  };
+}
+
+function encryptLlm(llm?: LlmHelperConfig): LlmHelperConfig {
+  const def = createDefaultLlmConfig();
+  const base = { ...def, ...(llm || {}) };
+  return {
+    ...base,
+    apiKey: base.apiKey ? encryptSecret(base.apiKey) || '' : '',
+  };
+}
+
 interface PersistedData {
   version: number;
   config: AppConfig;
@@ -266,6 +287,7 @@ export class AppStore {
       services: Array.isArray(raw.services) ? raw.services : def.services,
       rules: Array.isArray(raw.rules) ? raw.rules : def.rules,
       environments: Array.isArray(raw.environments) ? raw.environments.map(decryptEnvProfile) : def.environments,
+      llm: decryptLlm(raw.llm),
       agentMemory: typeof raw.agentMemory === 'string' ? raw.agentMemory : def.agentMemory,
       memoryEntries: (() => {
         if (Array.isArray(raw.memoryEntries) && raw.memoryEntries.length > 0) {
@@ -362,6 +384,7 @@ export class AppStore {
         sources: this.data.config.sources.map(encryptSource),
         servers: this.data.config.servers.map(encryptServer),
         environments: this.data.config.environments.map(encryptEnvProfile),
+        llm: encryptLlm(this.data.config.llm),
       },
     };
     const tmp = `${this.dataFile}.${process.pid}.${Date.now()}.tmp`;
@@ -453,6 +476,9 @@ export class AppStore {
           value: v.secret ? '' : v.value,
         })),
       }));
+      if (cfg.llm) {
+        cfg.llm = { ...cfg.llm, apiKey: '' };
+      }
     }
     const summary: ConfigTransferSummary = {
       sources: cfg.sources.length,
@@ -496,6 +522,7 @@ export class AppStore {
       'services',
       'rules',
       'environments',
+      'llm',
       'policy',
       'app',
       'dispatch',

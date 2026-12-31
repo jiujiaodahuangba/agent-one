@@ -1259,6 +1259,9 @@ export function ThreadView({
           initialAction={handoffAction}
           taskId={task.id}
           workflowPrefs={workflowPrefs}
+          llmNotePolishReady={Boolean(
+            config.llm?.enabled && config.llm?.enableForNotePolish && config.llm?.apiKey?.trim(),
+          )}
           onClose={() => setHandoffAction(null)}
           onCompleted={(msg) => setNotice({ tone: 'success', text: msg })}
         />
