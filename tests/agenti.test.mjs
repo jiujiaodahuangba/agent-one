@@ -83,7 +83,8 @@ const {
 } = llmMod.default || llmMod;
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `agenti-test-${prefix}-`));
+  const baseTmp = fs.existsSync(os.tmpdir()) ? fs.realpathSync(os.tmpdir()) : os.tmpdir();
+  return fs.mkdtempSync(path.join(baseTmp, `agenti-test-${prefix}-`));
 }
 
 // ============================================================================

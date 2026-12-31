@@ -158,28 +158,42 @@ export function killProcessTree(child: ReturnType<typeof spawn>): Promise<void> 
       }
     });
   }
+  const pid = child.pid;
   return new Promise((resolve) => {
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      resolve();
-      return;
-    }
-    const forceTimer = setTimeout(() => {
-      if (child.exitCode === null && !child.killed) {
+    const killGroup = (sig: NodeJS.Signals) => {
+      try {
+        process.kill(-pid, sig);
+        return true;
+      } catch {
         try {
-          child.kill('SIGKILL');
+          child.kill(sig);
         } catch {
           // ignore
         }
+        return false;
       }
-      resolve();
-    }, 1500);
-    forceTimer.unref?.();
-    child.once('exit', () => {
-      clearTimeout(forceTimer);
-      resolve();
-    });
+    };
+    const isGroupAlive = (): boolean => {
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    killGroup('SIGKILL');
+    let attempts = 0;
+    const poll = () => {
+      if (!isGroupAlive() || attempts >= 20) {
+        resolve();
+        return;
+      }
+      attempts += 1;
+      const t = setTimeout(poll, 25);
+      t.unref?.();
+    };
+    poll();
   });
 }
 
@@ -238,6 +252,7 @@ export function spawnCommand(
       : spawn(resolvedBin, args, {
           cwd: options.cwd,
           env: mergedEnv,
+          detached: process.platform !== 'win32',
           windowsHide: true,
           stdio: ['pipe', 'pipe', 'pipe'],
         });
