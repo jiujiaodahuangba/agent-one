@@ -1677,6 +1677,7 @@ export class AgentiOrchestrator {
     this.lastActivityAtByTask.set(task.id, startMs);
     task.status = 'running';
     task.phase = 'investigating';
+    task.error = undefined;
     task.runStartedAt = new Date(startMs).toISOString();
     task.updatedAt = task.runStartedAt;
     this.store.upsertTask(task);
@@ -1889,8 +1890,10 @@ export class AgentiOrchestrator {
     const startMs = Date.now();
     task.status = 'running';
     task.phase = 'investigating';
+    task.error = undefined;
     task.runStartedAt = new Date(startMs).toISOString();
     task.updatedAt = task.runStartedAt;
+    this.lastActivityAtByTask.set(task.id, startMs);
     task.messages.push({
       role: 'user',
       text: userPrompt,
@@ -2102,6 +2105,7 @@ export class AgentiOrchestrator {
       return { ok: true, task };
     }
     try {
+      const prevRunId = this.t3LastRunIdByTask.get(taskId);
       const state = await refreshT3TaskState(agent, task.sessionId);
       const grace = this.t3SendGraceByTask.get(taskId);
       const ignoringStaleIdle =
@@ -2112,6 +2116,7 @@ export class AgentiOrchestrator {
           graceUntilMs: grace.untilMs,
           prevRunId: grace.prevRunId,
         });
+      const runIdChanged = Boolean(state.latestRunId && state.latestRunId !== prevRunId);
       if (state.latestRunId) {
         this.t3LastRunIdByTask.set(taskId, state.latestRunId);
       }
@@ -2120,6 +2125,7 @@ export class AgentiOrchestrator {
       }
 
       let changed = false;
+      let hadSummaryChange = false;
       const effectiveSummary =
         state.pendingRequestCount && state.pendingRequestCount > 0 && state.status === 'running'
           ? `等待 T3 Code 交互确认 (${state.pendingRequestCount}) · ${state.summary}`
@@ -2127,6 +2133,7 @@ export class AgentiOrchestrator {
       if (effectiveSummary && task.summary !== effectiveSummary) {
         task.summary = effectiveSummary;
         changed = true;
+        hadSummaryChange = true;
       }
       if (state.providerInstanceId && state.providerInstanceId !== task.t3Provider) {
         task.t3Provider = state.providerInstanceId;
@@ -2143,12 +2150,21 @@ export class AgentiOrchestrator {
         }
         changed = true;
       }
+      let hadMessageDelta = false;
       if (state.messages.length > 0) {
         const merged = mergeSyncedT3Messages(task.messages, state.messages);
         if (merged.changed) {
           task.messages = merged.messages;
           changed = true;
+          hadMessageDelta = true;
         }
+      }
+
+      if (
+        state.status === 'running' &&
+        (hadMessageDelta || hadSummaryChange || runIdChanged || !this.lastActivityAtByTask.has(task.id))
+      ) {
+        this.lastActivityAtByTask.set(task.id, Date.now());
       }
 
       const prevStatus = task.status;
@@ -2163,6 +2179,7 @@ export class AgentiOrchestrator {
           task.phase = 'waiting_approval';
           changed = true;
         }
+        this.lastActivityAtByTask.delete(task.id);
         this.dispatchQueue.releaseExternal(task.id);
       } else if (ignoringStaleIdle) {
         if (task.status !== 'running') {
@@ -2170,8 +2187,13 @@ export class AgentiOrchestrator {
           task.phase = 'investigating';
           changed = true;
         }
+        if (task.error) {
+          task.error = undefined;
+          changed = true;
+        }
       } else if (task.status === 'stopped' && state.status === 'completed') {
         // Keep user-initiated 'stopped' label unless T3 actually starts running again
+        this.lastActivityAtByTask.delete(task.id);
         this.stopT3Watcher(task.id);
       } else {
         const nextPhase =
@@ -2187,9 +2209,14 @@ export class AgentiOrchestrator {
           task.phase = nextPhase;
           changed = true;
         }
+        if ((state.status === 'completed' || state.status === 'running') && task.error) {
+          task.error = undefined;
+          changed = true;
+        }
         if (state.status === 'running') {
           this.startT3Watcher(task.id);
         } else {
+          this.lastActivityAtByTask.delete(task.id);
           this.stopT3Watcher(task.id);
         }
       }
@@ -2347,8 +2374,10 @@ export class AgentiOrchestrator {
       const startMs = Date.now();
       task.status = 'running';
       task.phase = 'investigating';
+      task.error = undefined;
       task.runStartedAt = new Date(startMs).toISOString();
       task.updatedAt = task.runStartedAt;
+      this.lastActivityAtByTask.set(task.id, startMs);
       this.store.upsertTask(task);
       this.emitState();
       try {
@@ -2404,6 +2433,7 @@ export class AgentiOrchestrator {
             signal: ctrl.signal,
             onProgress: (rawSnippet, streamingText, streamingSteps) => {
               if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
+              this.lastActivityAtByTask.set(task.id, Date.now());
               task.rawLog = rawSnippet;
               if (streamingText !== undefined) task.streamingText = streamingText;
               if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -2424,6 +2454,7 @@ export class AgentiOrchestrator {
             signal: ctrl.signal,
             onProgress: (rawSnippet, streamingText, streamingSteps) => {
               if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
+              this.lastActivityAtByTask.set(task.id, Date.now());
               task.rawLog = rawSnippet;
               if (streamingText !== undefined) task.streamingText = streamingText;
               if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -2473,6 +2504,8 @@ export class AgentiOrchestrator {
           this.startT3Watcher(task.id);
         }
         if (task.status === 'completed') {
+          task.error = undefined;
+          this.lastActivityAtByTask.delete(task.id);
           this.recordTaskFinishedEvent(task);
           this.cb.onTaskFinished?.(task);
         }
@@ -2729,8 +2762,10 @@ export class AgentiOrchestrator {
       const startMs = Date.now();
       task.status = 'running';
       task.phase = 'investigating';
+      task.error = undefined;
       task.runStartedAt = new Date(startMs).toISOString();
       task.updatedAt = task.runStartedAt;
+      this.lastActivityAtByTask.set(task.id, startMs);
       this.store.upsertTask(task);
       this.emitState();
       try {
@@ -2747,6 +2782,7 @@ export class AgentiOrchestrator {
           signal: ctrl.signal,
           onProgress: (rawSnippet, streamingText, streamingSteps) => {
             if (ctrl.signal.aborted || this.pendingStopTaskIds.has(task.id)) return;
+            this.lastActivityAtByTask.set(task.id, Date.now());
             task.rawLog = rawSnippet;
             if (streamingText !== undefined) task.streamingText = streamingText;
             if (streamingSteps !== undefined) task.streamingSteps = streamingSteps;
@@ -2799,6 +2835,10 @@ export class AgentiOrchestrator {
           this.startT3Watcher(task.id);
         }
         if (task.status === 'completed' || task.status === 'failed') {
+          if (task.status === 'completed') {
+            task.error = undefined;
+          }
+          this.lastActivityAtByTask.delete(task.id);
           this.recordTaskFinishedEvent(task);
           this.cb.onTaskFinished?.(task);
         }

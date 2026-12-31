@@ -150,7 +150,7 @@ export function ThreadView({
   const [showRawLog, setShowRawLog] = useState(false);
   const [impactCollapsed, setImpactCollapsed] = useState(() => task.status === 'completed');
   const [expandedDeploys, setExpandedDeploys] = useState<Record<string, boolean>>({});
-  const [diffCollapsed, setDiffCollapsed] = useState(false);
+  const [diffCollapsed, setDiffCollapsed] = useState(true);
   const [expandedInitialPrompt, setExpandedInitialPrompt] = useState(false);
   const [copiedMsgIdx, setCopiedMsgIdx] = useState<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -205,9 +205,18 @@ export function ThreadView({
     });
   }, [task.id]);
 
+  const shouldShowDiff =
+    task.mode === 'worktree-fix' ||
+    task.status === 'running' ||
+    task.status === 'waiting_approval' ||
+    task.status === 'queued';
+
   const loadDiff = async () => {
     const dir = task.workDir || task.repoPath;
-    if (!dir) return;
+    if (!dir || !shouldShowDiff) {
+      setDiffSummary(null);
+      return;
+    }
     setLoadingDiff(true);
     try {
       const res = await window.agenti.getRepoDiffSummary(
@@ -223,7 +232,7 @@ export function ThreadView({
 
   useEffect(() => {
     void loadDiff();
-  }, [task.id, task.workDir, task.status, task.messages.length]);
+  }, [task.id, task.workDir, task.status, task.messages.length, shouldShowDiff]);
 
   const taskApprovals = useMemo(
     () => approvals.filter((a) => a.taskId === task.id),
@@ -1028,10 +1037,12 @@ export function ThreadView({
           </div>
         )}
 
-        {task.error && <NoticeBanner tone="error" text={`执行出错：${task.error}`} />}
+        {task.error && task.status !== 'completed' && (
+          <NoticeBanner tone="error" text={`执行出错：${task.error}`} />
+        )}
 
-        {/* Git Diff Card */}
-        {diffSummary?.isGitRepo && diffSummary.files.length > 0 && (
+        {/* Git Diff Card (hidden for finished current-branch tasks sharing the live repo tree) */}
+        {shouldShowDiff && diffSummary?.isGitRepo && diffSummary.files.length > 0 && (
           <div className="delivery-card">
             <div
               style={{

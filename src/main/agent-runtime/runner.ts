@@ -2001,6 +2001,13 @@ export async function interruptT3Thread(
       signal: AbortSignal.timeout(8_000),
     });
     if (!initResp.ok) {
+      if (initResp.status === 401) {
+        return {
+          ok: false,
+          error:
+            '当前 T3 Code MCP 需要独立 MCP 凭据（HTTP 401），请必要时在 T3 Code 界面手动停止该线程',
+        };
+      }
       return { ok: false, error: `T3 MCP 初始化失败（HTTP ${initResp.status}）` };
     }
     const mcpSessionId = initResp.headers.get('mcp-session-id');
