@@ -1334,16 +1334,26 @@ export class AgentiOrchestrator {
       return { ok: false, error: '未指定代码仓库路径，也未命中绑定了服务资产的路由规则' };
     }
 
+    const explicitAndRuleExtras = [
+      ...(params.extraRepoPaths || []),
+      ...(rule?.extraRepoPaths || []),
+      ...relatedServiceIds
+        .map((id) => cfg.services.find((s) => s.id === id)?.build.repoPath || '')
+        .filter(Boolean),
+    ]
+      .map((p) => p.trim())
+      .filter((p) => p && path.resolve(p).toLowerCase() !== path.resolve(repoPath).toLowerCase());
+
+    const serviceRepos = cfg.services
+      .filter((s) => s.enabled !== false && s.build.repoPath?.trim())
+      .map((s) => s.build.repoPath.trim());
+
     const extraRepoPaths = Array.from(
       new Set(
-        [
-          ...(params.extraRepoPaths || []),
-          ...(rule?.extraRepoPaths || []),
-          ...relatedServiceIds
-            .map((id) => cfg.services.find((s) => s.id === id)?.build.repoPath || '')
-            .filter(Boolean),
-          ...(cfg.dispatch.extraRepoPaths || []),
-        ]
+        (explicitAndRuleExtras.length > 0
+          ? explicitAndRuleExtras
+          : [...serviceRepos, ...(cfg.dispatch.extraRepoPaths || [])]
+        )
           .map((p) => p.trim())
           .filter((p) => p && path.resolve(p).toLowerCase() !== path.resolve(repoPath).toLowerCase()),
       ),
@@ -1474,12 +1484,15 @@ export class AgentiOrchestrator {
       os.homedir();
     const repoPath = path.resolve(rawRepoPath);
 
+    const activeServiceRepos = cfg.services
+      .filter((s) => s.enabled !== false && s.build.repoPath?.trim())
+      .map((s) => s.build.repoPath.trim());
     const extraRepoPaths = Array.from(
       new Set(
-        [
-          ...(cfg.dispatch.extraRepoPaths || []),
-          ...cfg.services.map((s) => s.build.repoPath || ''),
-        ]
+        (activeServiceRepos.length > 0
+          ? activeServiceRepos
+          : cfg.dispatch.extraRepoPaths || []
+        )
           .map((p) => p.trim())
           .filter((p) => p && path.resolve(p).toLowerCase() !== repoPath.toLowerCase()),
       ),
@@ -1660,9 +1673,18 @@ export class AgentiOrchestrator {
       const nextDefaultRepo = cfg.dispatch.defaultRepoPath?.trim()
         ? cfg.dispatch.defaultRepoPath
         : Array.from(matchedRepos)[0] || path.resolve(cleanRoot);
+      const retainedBasePaths = scopedToServer
+        ? [
+            ...existing
+              .filter((s) => Boolean(s.deploy?.serverId))
+              .map((s) => s.build.repoPath || ''),
+            ...cfg.rules.flatMap((r) => [r.repoPath || '', ...(r.extraRepoPaths || [])]),
+            ...Array.from(matchedRepos),
+          ]
+        : [...(cfg.dispatch.extraRepoPaths || []), ...Array.from(matchedRepos)];
       const nextExtraRepos = Array.from(
         new Set(
-          [...(cfg.dispatch.extraRepoPaths || []), ...Array.from(matchedRepos)]
+          retainedBasePaths
             .map((p) => p.trim())
             .filter(
               (p) =>

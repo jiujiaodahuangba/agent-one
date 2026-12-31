@@ -2797,9 +2797,25 @@ export function AssetsView({
           onCancel={() => setConfirmCleanUnbound(false)}
           onConfirm={async () => {
             setConfirmCleanUnbound(false);
+            const remainingServices = draft.services.filter((s) => Boolean(s.deploy?.serverId));
+            const allowedRepos = new Set(
+              [
+                ...remainingServices.map((s) => s.build.repoPath || ''),
+                ...draft.rules.flatMap((r) => [r.repoPath || '', ...(r.extraRepoPaths || [])]),
+              ]
+                .map((p) => p.trim().toLowerCase())
+                .filter(Boolean),
+            );
+            const prunedExtraRepos = (draft.dispatch.extraRepoPaths || []).filter((p) =>
+              allowedRepos.has(p.trim().toLowerCase()),
+            );
             const nextConfig: AppConfig = {
               ...draft,
-              services: draft.services.filter((s) => Boolean(s.deploy?.serverId)),
+              services: remainingServices,
+              dispatch: {
+                ...draft.dispatch,
+                extraRepoPaths: prunedExtraRepos,
+              },
             };
             setDraft(nextConfig);
             setServiceBindFilter('all');
@@ -2808,7 +2824,7 @@ export function AssetsView({
               setDirty(false);
               setNotice({
                 tone: 'success',
-                text: `已清理 ${unboundServicesCount} 个未绑定服务，当前保留 ${boundServicesCount} 个服务器绑定服务。`,
+                text: `已清理 ${unboundServicesCount} 个未绑定服务，当前保留 ${boundServicesCount} 个服务器绑定服务，并同步收紧参考目录至 ${prunedExtraRepos.length} 个。`,
               });
             }
           }}
