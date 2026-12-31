@@ -400,7 +400,7 @@ test('ReleaseEngine supports all 4 stack dry-runs, FrontendBuilder packs tar.gz,
       authType: 'privateKey',
       privateKeyPath: '/nonexistent/key',
       timeoutSec: 20,
-      remoteTempDir: '/tmp/agenti-deploy',
+      remoteTempDir: '/tmp/agent-one-deploy',
     };
 
     const feService = {

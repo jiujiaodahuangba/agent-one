@@ -43,7 +43,7 @@ export class DockerStartShDeployer implements IDeployTarget {
 
     const jarDir = (spec.jarDir || `${spec.baseDir || '/data/webapps'}/jars`).replace(/\/+$/, '');
     const targetJarPath = `${jarDir}/${spec.jarName || '<jar>'}`;
-    const tempDir = (server?.remoteTempDir || '/tmp/agenti-deploy').replace(/\/+$/, '');
+    const tempDir = (server?.remoteTempDir || '/tmp/agent-one-deploy').replace(/\/+$/, '');
     const steps: string[] = [
       `构建 Java/Maven 产物（模块: ${service.build.subModule || '根项目'}）`,
       `SFTP 上传 ${artifact?.fileName || spec.jarName || 'JAR'} 至 ${tempDir}/${artifact?.fileName || spec.jarName || 'JAR'}${deploy.verifyMd5 ? ' 并校验 MD5' : ''}`,
@@ -80,7 +80,7 @@ export class DockerStartShDeployer implements IDeployTarget {
     const logDir = assertValidRemotePath(spec.logDir, '容器内日志目录 LOG_DIR');
     const startShPath = assertValidRemotePath(spec.startShPath, '容器内 start.sh 路径');
     const remoteTempDir = assertValidRemotePath(
-      ctx.server.remoteTempDir || '/tmp/agenti-deploy',
+      ctx.server.remoteTempDir || '/tmp/agent-one-deploy',
       '宿主机临时上传目录',
     );
     const rawJarName = (spec.jarName || '').trim();

@@ -42,7 +42,7 @@ export class CustomScriptDeployer implements IDeployTarget {
       serverLabel: server ? `${server.username}@${server.host}:${server.port}` : '(未绑定服务器)',
       steps: [
         `构建自定义产物 (${service.build.custom?.buildCommand || '自定义命令'})`,
-        `SFTP 上传 ${artifact?.fileName || '产物'} 至 ${spec.remoteTempDir || '/tmp/agenti-deploy'}`,
+        `SFTP 上传 ${artifact?.fileName || '产物'} 至 ${spec.remoteTempDir || '/tmp/agent-one-deploy'}`,
         `上传并执行自定义部署脚本（目标: ${spec.target === 'container' ? `容器 ${spec.containerName}` : '宿主机'}）`,
         spec.healthCheckCommand?.trim() ? `执行健康校验: ${spec.healthCheckCommand.trim()}` : '无额外健康校验',
       ],
@@ -58,11 +58,11 @@ export class CustomScriptDeployer implements IDeployTarget {
   ): Promise<TargetDeployOutcome> {
     const { deploy, spec } = requireCustomSpec(service);
     const remoteTempDir = assertValidRemotePath(
-      spec.remoteTempDir || ctx.server.remoteTempDir || '/tmp/agenti-deploy',
+      spec.remoteTempDir || ctx.server.remoteTempDir || '/tmp/agent-one-deploy',
       '远端临时目录',
     );
     const remoteArtifact = `${remoteTempDir}/${artifact.fileName}`;
-    const remoteScript = `${remoteTempDir}/.agenti-custom-${service.name}.sh`;
+    const remoteScript = `${remoteTempDir}/.agent-one-custom-${service.name}.sh`;
 
     const renderedScript = spec.scriptContent
       .replace(/\{\{ARTIFACT_PATH\}\}/g, remoteArtifact)
@@ -95,7 +95,7 @@ export class CustomScriptDeployer implements IDeployTarget {
       let execCmd: string;
       if (spec.target === 'container') {
         const container = assertValidContainerName(spec.containerName || '');
-        const innerScript = `/tmp/.agenti-custom-${service.name}.sh`;
+        const innerScript = `/tmp/.agent-one-custom-${service.name}.sh`;
         await session.exec({
           command: `docker cp ${shellQuote(remoteScript)} ${shellQuote(`${container}:${innerScript}`)}`,
           signal: ctx.signal,

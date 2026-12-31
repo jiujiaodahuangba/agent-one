@@ -75,7 +75,7 @@ export class SshStaticWebDeployer implements IDeployTarget {
       '远端历史版本目录',
     );
     const remoteTempDir = assertValidRemotePath(
-      ctx.server.remoteTempDir || '/tmp/agenti-deploy',
+      ctx.server.remoteTempDir || '/tmp/agent-one-deploy',
       '宿主机临时上传目录',
     );
     const useSymlink = spec.useSymlinkSwitch !== false;

@@ -1624,7 +1624,7 @@ export class AgentiOrchestrator {
       (mode === 'analyze-only' ? 'analyze-only' : cfg.policy.defaultAutonomyLevel);
     const baseBranch = params.baseBranch?.trim() || cfg.dispatch.defaultWorktreeBase || 'HEAD';
     const shortId = crypto.randomBytes(2).toString('hex');
-    const branchName = mode === 'worktree-fix' ? `agenti/chat-${shortId}` : undefined;
+    const branchName = mode === 'worktree-fix' ? `agent-one/chat-${shortId}` : undefined;
     const headline = cleanPrompt.split(/\r?\n/)[0].trim().slice(0, 72) || 'Agent 对话';
     const nowIso = new Date().toISOString();
 

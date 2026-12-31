@@ -105,7 +105,7 @@ function ensureDeploySpecForKind(
     };
   } else if (kind === 'custom-script' && !base.customScript) {
     base.customScript = {
-      remoteTempDir: '/tmp/agenti-deploy',
+      remoteTempDir: '/tmp/agent-one-deploy',
       target: 'host',
       scriptContent: '#!/usr/bin/env bash\nset -e\necho "Deploying {{ARTIFACT_PATH}}"',
     };
@@ -218,7 +218,7 @@ export function AssetsView({
       privateKeyPath: '',
       privateKeyPassphrase: '',
       timeoutSec: 20,
-      remoteTempDir: '/tmp/agenti-deploy',
+      remoteTempDir: '/tmp/agent-one-deploy',
       notes: '',
     };
     mutate((c) => ({ ...c, servers: [...c.servers, srv] }));

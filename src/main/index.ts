@@ -377,7 +377,7 @@ function registerIpcHandlers(): void {
       const dateStr = new Date().toISOString().slice(0, 10);
       const res = await dialog.showSaveDialog(mainWindow || BrowserWindow.getFocusedWindow()!, {
         title: '导出 Agent One 配置',
-        defaultPath: `agenti-config-${dateStr}.json`,
+        defaultPath: `agent-one-config-${dateStr}.json`,
         filters: [{ name: 'Agent One 配置 (JSON)', extensions: ['json'] }],
       });
       if (res.canceled || !res.filePath) {

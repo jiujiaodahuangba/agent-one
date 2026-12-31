@@ -76,7 +76,7 @@ export class NodeRuntimeDeployer implements IDeployTarget {
       '远端备份目录',
     );
     const remoteTempDir = assertValidRemotePath(
-      ctx.server.remoteTempDir || '/tmp/agenti-deploy',
+      ctx.server.remoteTempDir || '/tmp/agent-one-deploy',
       '宿主机临时上传目录',
     );
     const keep = Math.max(1, Number(deploy.keepBackups) || 5);
