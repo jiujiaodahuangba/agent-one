@@ -58,22 +58,22 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
     label: '接入准备',
     items: [
       { id: 'sources', label: '缺陷来源', icon: Bug, tone: 'rose' },
-      { id: 'agents', label: 'AI 执行器', icon: Bot, tone: 'indigo' },
-      { id: 'assets', label: '项目与服务', icon: Boxes, tone: 'sky' },
-      { id: 'templates', label: '模板与分工', icon: BookOpen, tone: 'amber' },
+      { id: 'agents', label: '执行引擎', icon: Bot, tone: 'indigo' },
+      { id: 'assets', label: '项目服务', icon: Boxes, tone: 'sky' },
+      { id: 'templates', label: '模板分工', icon: BookOpen, tone: 'amber' },
     ],
   },
   {
-    label: '交付与运维',
+    label: '交付运维',
     items: [
-      { id: 'policy', label: '门禁与 MCP', icon: ShieldCheck, tone: 'emerald' },
-      { id: 'release', label: '发布控制台', icon: Rocket, tone: 'violet' },
+      { id: 'policy', label: '门禁策略', icon: ShieldCheck, tone: 'emerald' },
+      { id: 'release', label: '发布中心', icon: Rocket, tone: 'violet' },
     ],
   },
   {
-    label: '系统',
+    label: '系统管理',
     items: [
-      { id: 'settings', label: '系统与日志', icon: Settings, tone: 'slate' },
+      { id: 'settings', label: '系统日志', icon: Settings, tone: 'slate' },
     ],
   },
 ];
@@ -162,7 +162,7 @@ export function AppSettingsView({
             <span className="settings-nav-icon is-teal">
               <KeyRound size={13} />
             </span>
-            <span className="settings-nav-label">连接与记忆</span>
+            <span className="settings-nav-label">连接记忆</span>
           </button>
         </div>
       </aside>
