@@ -1769,6 +1769,14 @@ test('approvalOptions normalizes explicit options, extracts 方案 A/B/C from as
   );
   assert.equal(resolved.length, 3);
   assert.equal(formatOptionShortBadge(resolved[0]), '方案 A');
+  assert.equal(
+    formatOptionShortBadge({ id: 'opt-a', label: '方案 A：后端收紧昨日夜班返回条件并避免同班次重复' }),
+    '方案 A',
+  );
+  assert.equal(
+    formatOptionShortBadge({ id: 'opt-x', label: '这是一个特别特别长的无冒号选项标签文本' }).length <= 10,
+    true,
+  );
 
   const note = formatSelectedOptionNote(resolved[1], '优先今天发版');
   assert.ok(note.startsWith('选择方案 B（纯前端放开）：'));

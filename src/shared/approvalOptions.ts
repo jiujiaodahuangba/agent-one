@@ -122,6 +122,15 @@ export function formatSelectedOptionNote(option: ApprovalOption, extraNote?: str
 }
 
 export function formatOptionShortBadge(option: ApprovalOption): string {
-  const base = option.label.replace(/[（(][^）)]*[）)]/g, '').trim();
-  return base || option.id;
+  const withoutParens = option.label.replace(/[（(][^）)]*[）)]/g, '').trim();
+  const beforeColon = withoutColonSuffix(withoutParens);
+  const candidate = beforeColon || withoutParens || option.id;
+  return candidate.length > 10 ? `${candidate.slice(0, 9)}…` : candidate;
+}
+
+function withoutColonSuffix(text: string): string {
+  const parts = text.split(/[：:—–]/);
+  const head = (parts[0] || '').trim();
+  if (head && head.length <= 12) return head;
+  return text.trim();
 }

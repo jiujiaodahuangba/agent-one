@@ -11,12 +11,9 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import {
-  formatOptionShortBadge,
-  formatSelectedOptionNote,
-} from '../../shared/approvalOptions';
+import { formatOptionShortBadge } from '../../shared/approvalOptions';
 import type { ResolvedTheme, ToastPayload } from '../../shared/types';
-import { ApprovalOptionsSelector, StatusPill } from '../components/UiPrimitives';
+import { StatusPill } from '../components/UiPrimitives';
 
 function getToastTone(payload: ToastPayload): 'warn' | 'danger' | 'success' | 'accent' {
   if (payload.kind === 'approval') return 'warn';
@@ -31,7 +28,6 @@ function getToastTone(payload: ToastPayload): 'warn' | 'danger' | 'success' | 'a
 export function ToastApp() {
   const [payload, setPayload] = useState<ToastPayload | null>(null);
   const [theme, setTheme] = useState<ResolvedTheme>('light');
-  const [selectedOptionId, setSelectedOptionId] = useState('');
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -39,14 +35,7 @@ export function ToastApp() {
 
   useEffect(() => {
     const offPayload = window.agenti.onToastPayload((p) => {
-      setPayload((prev) => {
-        if (prev?.id !== p.id) {
-          const opts = p.kind === 'approval' ? p.approvalEvent?.options || [] : [];
-          const rec = opts.find((o) => o.recommended) || opts[0];
-          setSelectedOptionId(rec?.id || '');
-        }
-        return p;
-      });
+      setPayload(p);
       setTheme(p.theme);
     });
     const offTheme = window.agenti.onThemeChanged(setTheme);
@@ -57,24 +46,13 @@ export function ToastApp() {
     };
   }, []);
 
-  const approvalOptions =
-    payload?.kind === 'approval' ? payload.approvalEvent?.options || [] : [];
-
-  useEffect(() => {
-    if (approvalOptions.length === 0) return;
-    setSelectedOptionId((prev) => {
-      if (prev && approvalOptions.some((o) => o.id === prev)) return prev;
-      return (approvalOptions.find((o) => o.recommended) || approvalOptions[0]).id;
-    });
-  }, [approvalOptions]);
-
   if (!payload) return null;
 
-  const selectedOption =
-    approvalOptions.find((o) => o.id === selectedOptionId) ||
-    approvalOptions.find((o) => o.recommended) ||
-    approvalOptions[0] ||
-    null;
+  const approvalOptions =
+    payload.kind === 'approval' ? payload.approvalEvent?.options || [] : [];
+  const recommendedOption =
+    approvalOptions.find((o) => o.recommended) || approvalOptions[0] || null;
+  const isDecisionApproval = payload.kind === 'approval' && approvalOptions.length > 0;
 
   const tone = getToastTone(payload);
 
@@ -119,22 +97,29 @@ export function ToastApp() {
         <div className="toast-body">
           {payload.kind === 'approval' && payload.approvalEvent && (
             <div className="toast-stack">
-              <div className="toast-item-title">{payload.approvalEvent.title}</div>
+              <div className="toast-item-title" title={payload.approvalEvent.title}>
+                {payload.approvalEvent.title}
+              </div>
               <div
-                className={`toast-item-desc ${approvalOptions.length > 0 ? 'is-compact-clamp' : ''}`}
+                className="toast-item-desc is-compact-clamp"
                 title={payload.approvalEvent.reason}
               >
                 {payload.approvalEvent.reason}
               </div>
-              {approvalOptions.length > 0 && (
-                <ApprovalOptionsSelector
-                  options={approvalOptions}
-                  selectedId={selectedOption?.id || ''}
-                  onSelect={setSelectedOptionId}
-                  compact
-                />
+              {isDecisionApproval && (
+                <div
+                  className="toast-decision-summary"
+                  title={approvalOptions.map((o) => o.label).join('\n')}
+                >
+                  <StatusPill tone="warn">共 {approvalOptions.length} 个方案</StatusPill>
+                  {recommendedOption && (
+                    <StatusPill tone="accent">
+                      推荐 {formatOptionShortBadge(recommendedOption)}
+                    </StatusPill>
+                  )}
+                </div>
               )}
-              {approvalOptions.length === 0 &&
+              {!isDecisionApproval &&
                 payload.approvalEvent.services &&
                 payload.approvalEvent.services.length > 0 && (
                   <div className="toast-tags">
@@ -227,17 +212,8 @@ export function ToastApp() {
 
         <div className="toast-footer">
           {payload.kind === 'approval' && payload.approvalEvent && (
-            <>
-              {payload.approvalEvent.taskId && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => window.agenti.toastOpenTask(payload.approvalEvent!.taskId)}
-                >
-                  查看详情
-                </button>
-              )}
-              <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
+            isDecisionApproval ? (
+              <>
                 <button
                   type="button"
                   className="btn btn-sm btn-ghost"
@@ -248,28 +224,52 @@ export function ToastApp() {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm btn-danger"
-                  onClick={() => void window.agenti.toastRejectRequest(payload.approvalEvent!.approvalId)}
+                  className="btn btn-sm btn-primary"
+                  style={{ marginLeft: 'auto' }}
+                  onClick={() => window.agenti.toastOpenTask(payload.approvalEvent!.taskId)}
                 >
-                  <XCircle size={12} /> 拒绝
+                  去线程选择
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-success"
-                  onClick={() =>
-                    void window.agenti.toastApproveRequest(
-                      payload.approvalEvent!.approvalId,
-                      selectedOption ? formatSelectedOptionNote(selectedOption) : undefined,
-                    )
-                  }
-                >
-                  <Check size={12} />{' '}
-                  {selectedOption
-                    ? `批准 ${formatOptionShortBadge(selectedOption)}`
-                    : '批准继续'}
-                </button>
-              </div>
-            </>
+              </>
+            ) : (
+              <>
+                {payload.approvalEvent.taskId && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => window.agenti.toastOpenTask(payload.approvalEvent!.taskId)}
+                  >
+                    详情
+                  </button>
+                )}
+                <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    title="静默关闭此审批单，不唤醒 AI"
+                    onClick={() => void window.agenti.toastDismissApproval(payload.approvalEvent!.approvalId)}
+                  >
+                    忽略
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => void window.agenti.toastRejectRequest(payload.approvalEvent!.approvalId)}
+                  >
+                    <XCircle size={12} /> 拒绝
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-success"
+                    onClick={() =>
+                      void window.agenti.toastApproveRequest(payload.approvalEvent!.approvalId)
+                    }
+                  >
+                    <Check size={12} /> 批准
+                  </button>
+                </div>
+              </>
+            )
           )}
 
           {payload.kind === 'task' && payload.taskEvent && (

@@ -3964,9 +3964,17 @@ html.toast-page #root {
   overflow: hidden;
 }
 .toast-item-desc.is-compact-clamp {
-  font-size: 11.25px;
-  line-height: 1.35;
-  -webkit-line-clamp: 1;
+  font-size: 11.75px;
+  line-height: 1.44;
+  -webkit-line-clamp: 2;
+}
+
+.toast-decision-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
 }
 
 .toast-tags {
