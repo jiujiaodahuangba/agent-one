@@ -1150,11 +1150,29 @@ export interface AgentMcpCheckResult {
   message: string;
 }
 
-export type LlmProtocol = 'openai-compatible' | 'anthropic';
+export type LlmProtocol = 'openai-compatible' | 'anthropic' | 'google';
+
+export type LlmUsageFeature = 'triage' | 'log_summary' | 'memory' | 'note_polish' | 'test';
+
+export interface LlmFeatureUsage {
+  calls: number;
+  totalTokens: number;
+}
+
+export interface LlmUsageStats {
+  totalCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  lastModel?: string;
+  lastProtocol?: LlmProtocol;
+  lastUsedAt?: string;
+  byFeature: Record<LlmUsageFeature, LlmFeatureUsage>;
+}
 
 export interface LlmHelperConfig {
   enabled: boolean;
-  /** OpenAI-compatible (/chat/completions) or Anthropic (/v1/messages) */
+  /** OpenAI-compatible (/chat/completions), Anthropic (/v1/messages), or Google Gemini (v1beta) */
   protocol: LlmProtocol;
   baseUrl: string;
   /** Encrypted via Electron safeStorage at rest; stripped on secretless export */
@@ -1360,6 +1378,7 @@ export interface AgentiSnapshot {
   memorySuggestions: MemorySuggestion[];
   issueEvents: Record<string, IssueTimelineEvent[]>;
   mcpClientStatuses: McpClientRegistrationStatus[];
+  llmUsage?: LlmUsageStats;
   logs: LogEntry[];
   status: MonitorStatus;
 }
@@ -1543,6 +1562,7 @@ export interface AgentiApi {
     options?: { force?: boolean },
   ) => Promise<AgentHealthStatus[]>;
   testLlmConnection: (llm: LlmHelperConfig) => Promise<LlmConnectionTestResult>;
+  resetLlmUsage: () => Promise<{ ok: boolean }>;
   polishHandoffNote: (params: {
     issueKey: string;
     taskId?: string;

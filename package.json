@@ -19,6 +19,10 @@
     "dist:dir": "npm run build && electron-builder --win --dir"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^3.0.150",
+    "@ai-sdk/google": "^3.0.157",
+    "@ai-sdk/openai-compatible": "^2.0.96",
+    "ai": "^6.0.356",
     "lucide-react": "^0.469.0",
     "mysql2": "^3.27.0",
     "pg": "^8.23.1",
@@ -26,7 +30,8 @@
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "ssh2": "^1.16.0"
+    "ssh2": "^1.16.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

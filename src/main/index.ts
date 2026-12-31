@@ -38,7 +38,7 @@ import {
   getLegacyTmpMediaCacheRoot,
   getMediaCacheRoot,
 } from './issue-sources/sourceManager';
-import { testLlmConnection } from './llmHelper';
+import { testLlmConnection as testLlmConnectionDirect } from './llmHelper';
 import { AgentiOrchestrator } from './orchestrator';
 import { AppStore } from './store';
 import { ToastManager } from './toastWindow';
@@ -663,7 +663,11 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('agenti:testLlmConnection', (e, llm: LlmHelperConfig) => {
     assertTrustedSender(e);
-    return testLlmConnection(llm);
+    return orchestrator ? orchestrator.testLlmConnection(llm) : testLlmConnectionDirect(llm);
+  });
+  ipcMain.handle('agenti:resetLlmUsage', (e) => {
+    assertTrustedSender(e);
+    return orchestrator!.resetLlmUsage();
   });
   ipcMain.handle('agenti:polishHandoffNote', (e, params) => {
     assertTrustedSender(e);

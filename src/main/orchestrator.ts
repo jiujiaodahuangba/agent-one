@@ -62,6 +62,8 @@ import {
   isLlmConfigured,
   polishHandoffNoteWithLlm,
   summarizeErrorLogWithLlm,
+  testLlmConnection,
+  type LlmUsageEvent,
 } from './llmHelper';
 import {
   extractErrorHighlightFromLogs,
@@ -424,6 +426,7 @@ export class AgentiOrchestrator {
       memorySuggestions: this.store.getMemorySuggestions(),
       issueEvents: this.store.getIssueEvents(),
       mcpClientStatuses: this.getCachedMcpClientStatuses(),
+      llmUsage: this.store.getLlmUsage(),
       logs: this.store.getLogs(),
       status: this.getStatus(),
     };
@@ -621,7 +624,7 @@ export class AgentiOrchestrator {
       }
     }
     if (shouldTryLlm) {
-      decision = await enhanceTriageWithLlm(issue, detail, cfg, decision);
+      decision = await enhanceTriageWithLlm(issue, detail, cfg, decision, this.onLlmUsage);
     }
     if (!decision.shouldDispatch) return;
 
@@ -1024,6 +1027,7 @@ export class AgentiOrchestrator {
                     tailLog,
                     errorHighlight,
                     cfg.llm,
+                    this.onLlmUsage,
                   );
                 }
               } catch {
@@ -1204,6 +1208,7 @@ export class AgentiOrchestrator {
           existingSuggestionRules: existingRules,
         },
         cfg.llm,
+        this.onLlmUsage,
       )
         .then((llmCandidates) => {
           if (llmCandidates === null) {
@@ -1217,6 +1222,23 @@ export class AgentiOrchestrator {
     }
 
     runRegexFallback();
+  }
+
+  private readonly onLlmUsage = (event: LlmUsageEvent): void => {
+    this.store.recordLlmUsage(event);
+    this.emitStateThrottled(300);
+  };
+
+  async testLlmConnection(
+    llm: Parameters<typeof testLlmConnection>[0],
+  ): ReturnType<typeof testLlmConnection> {
+    return testLlmConnection(llm, this.onLlmUsage);
+  }
+
+  resetLlmUsage(): { ok: boolean } {
+    this.store.resetLlmUsage();
+    this.emitState();
+    return { ok: true };
   }
 
   async polishHandoffNote(params: {
@@ -1250,6 +1272,7 @@ export class AgentiOrchestrator {
         draftComment: params.draftComment,
       },
       cfg.llm,
+      this.onLlmUsage,
     );
   }
 

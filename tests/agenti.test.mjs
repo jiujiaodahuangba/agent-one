@@ -70,7 +70,10 @@ const { runHttpVerifyProbe, isUrlAllowedForVerify } = httpVerifyMod.default || h
 const { searchSimilarHistoricalCases } = caseSearchMod.default || caseSearchMod;
 const { selectScopedMemoriesForTask, computeAgentDeliveryMetrics } = metricsMod.default || metricsMod;
 const {
+  normalizeLlmBaseUrl,
   normalizeLlmEndpoint,
+  createEmptyLlmUsageStats,
+  accumulateLlmUsage,
   requestLlmChat,
   enhanceTriageWithLlm,
   summarizeErrorLogWithLlm,
@@ -2474,11 +2477,15 @@ test('Scoped memory isolates services, delivery prompt redacts DB passwords by d
 });
 
 // ============================================================================
-// 19. Lightweight Read-Only LLM Decision Layer (OpenAI-compat + Anthropic + Guardrails)
+// 19. Lightweight Read-Only LLM Decision Layer (Vercel AI SDK + Zod + Multi-Provider + Usage)
 // ============================================================================
-test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, redacts API keys, and enforces triage safety guardrails', async () => {
+test('llmHelper (Vercel AI SDK + Zod) normalizes endpoints, supports OpenAI/Anthropic/Google, redacts keys, tracks tokens, and enforces triage guardrails', async () => {
   const http = await import('node:http');
 
+  assert.equal(
+    normalizeLlmBaseUrl('https://api.deepseek.com', 'openai-compatible'),
+    'https://api.deepseek.com/v1',
+  );
   assert.equal(
     normalizeLlmEndpoint('https://api.deepseek.com', 'openai-compatible'),
     'https://api.deepseek.com/v1/chat/completions',
@@ -2495,11 +2502,20 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
     normalizeLlmEndpoint('https://api.anthropic.com', 'anthropic'),
     'https://api.anthropic.com/v1/messages',
   );
+  assert.equal(
+    normalizeLlmBaseUrl('https://generativelanguage.googleapis.com', 'google'),
+    'https://generativelanguage.googleapis.com/v1beta',
+  );
+  assert.equal(
+    normalizeLlmEndpoint('https://generativelanguage.googleapis.com/v1beta/', 'google'),
+    'https://generativelanguage.googleapis.com/v1beta/models',
+  );
   assert.throws(() => normalizeLlmEndpoint('file:///etc/passwd', 'openai-compatible'));
 
   let serverMode = 'openai-triage-downgrade';
   let sawResponseFormatRetry = false;
   let lastAuth = '';
+  let lastUrl = '';
   const secretKey = 'sk-test-secret-999999';
 
   const srv = http.createServer((req, res) => {
@@ -2507,18 +2523,21 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-      lastAuth = String(req.headers.authorization || req.headers['x-api-key'] || '');
+      lastUrl = String(req.url || '');
+      lastAuth = String(
+        req.headers.authorization || req.headers['x-api-key'] || req.headers['x-goog-api-key'] || '',
+      );
 
       if (serverMode === '401') {
         res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: `Invalid key ${secretKey}` }));
+        res.end(JSON.stringify({ error: { message: `Invalid key ${secretKey}` } }));
         return;
       }
 
       if (serverMode === 'retry-no-rf' && body.response_format) {
         sawResponseFormatRetry = true;
         res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'response_format is not supported' }));
+        res.end(JSON.stringify({ error: { message: 'response_format is not supported' } }));
         return;
       }
 
@@ -2526,8 +2545,32 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
+            id: 'msg_test_1',
+            type: 'message',
+            role: 'assistant',
+            model: 'mock-claude',
             content: [{ type: 'text', text: '已定位空指针并完成修复发版，请复测。' }],
+            stop_reason: 'end_turn',
             usage: { input_tokens: 12, output_tokens: 10 },
+          }),
+        );
+        return;
+      }
+
+      if (String(req.url || '').includes(':generateContent')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: 'Gemini 润色：已修复空指针并发布测试环境，请复测。' }],
+                  role: 'model',
+                },
+                finishReason: 'STOP',
+              },
+            ],
+            usageMetadata: { promptTokenCount: 14, candidatesTokenCount: 8, totalTokenCount: 22 },
           }),
         );
         return;
@@ -2562,7 +2605,16 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
-          choices: [{ message: { content } }],
+          id: 'chatcmpl_test_1',
+          object: 'chat.completion',
+          model: 'mock-model',
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content },
+              finish_reason: 'stop',
+            },
+          ],
           usage: { prompt_tokens: 20, completion_tokens: 15, total_tokens: 35 },
         }),
       );
@@ -2583,6 +2635,11 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
     enableForMemoryExtract: true,
     enableForNotePolish: true,
     timeoutMs: 5000,
+  };
+
+  let usageStats = createEmptyLlmUsageStats();
+  const trackUsage = (ev) => {
+    usageStats = accumulateLlmUsage(usageStats, ev);
   };
 
   try {
@@ -2636,20 +2693,26 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
     };
 
     serverMode = 'openai-triage-downgrade';
-    const downgraded = await enhanceTriageWithLlm(fakeIssue, undefined, fakeCfg, baseDecision);
+    const downgraded = await enhanceTriageWithLlm(fakeIssue, undefined, fakeCfg, baseDecision, trackUsage);
     assert.equal(downgraded.workMode, 'analyze-only');
     assert.equal(downgraded.autonomyLevel, 'analyze-only');
     assert.equal(downgraded.matchedService?.id, 'svc-pay');
 
     // 3. Even when LLM says high confidence & no confirm, global switch OFF prevents escalation
     serverMode = 'openai-triage-match';
-    const capped = await enhanceTriageWithLlm(fakeIssue, undefined, fakeCfg, {
-      shouldDispatch: false,
-      confidence: 'low',
-      workMode: 'analyze-only',
-      autonomyLevel: 'analyze-only',
-      reason: 'unmatched',
-    });
+    const capped = await enhanceTriageWithLlm(
+      fakeIssue,
+      undefined,
+      fakeCfg,
+      {
+        shouldDispatch: false,
+        confidence: 'low',
+        workMode: 'analyze-only',
+        autonomyLevel: 'analyze-only',
+        reason: 'unmatched',
+      },
+      trackUsage,
+    );
     assert.equal(capped.shouldDispatch, true);
     assert.equal(capped.autonomyLevel, 'analyze-only');
     assert.equal(lastAuth, `Bearer ${secretKey}`);
@@ -2661,6 +2724,7 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
       'ERROR Connection pool exhausted while acquiring JDBC connection',
       'ERROR Connection pool exhausted',
       baseLlm,
+      trackUsage,
     );
     assert.match(logOut, /\[AI 摘要\]/);
     assert.match(logOut, /ERROR Connection pool exhausted/);
@@ -2672,6 +2736,7 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
       'approval_note',
       { existingMemory: '- 已存在的旧规则' },
       baseLlm,
+      trackUsage,
     );
     assert.equal(sawResponseFormatRetry, true);
     assert.equal(mems.length, 1);
@@ -2692,12 +2757,46 @@ test('llmHelper normalizes endpoints, supports OpenAI & Anthropic protocols, red
         taskSummary: '已完成修复并发布',
       },
       { ...baseLlm, protocol: 'anthropic', baseUrl: `http://127.0.0.1:${port}` },
+      trackUsage,
     );
     assert.equal(antRes.ok, true);
     assert.match(antRes.note, /空指针/);
     assert.equal(lastAuth, secretKey);
 
-    // 7. Graceful fallback on unreachable server
+    // 7. Google Gemini native protocol via @ai-sdk/google
+    const googleRes = await polishHandoffNoteWithLlm(
+      {
+        action: 'resolve',
+        issueExternalId: '2',
+        issueTitle: '空指针修复',
+        taskSummary: '已完成修复并发布',
+      },
+      {
+        ...baseLlm,
+        protocol: 'google',
+        baseUrl: `http://127.0.0.1:${port}`,
+        model: 'gemini-2.5-flash',
+      },
+      trackUsage,
+    );
+    assert.equal(googleRes.ok, true);
+    assert.match(googleRes.note, /Gemini 润色/);
+    assert.match(lastUrl, /\/v1beta\/models\/gemini-2\.5-flash:generateContent/);
+    assert.equal(lastAuth, secretKey);
+
+    // 8. Token usage statistics accurately aggregate across all 3 providers & features
+    assert.equal(usageStats.totalCalls, 6);
+    assert.equal(usageStats.promptTokens, 20 * 4 + 12 + 14);
+    assert.equal(usageStats.completionTokens, 15 * 4 + 10 + 8);
+    assert.equal(usageStats.totalTokens, 35 * 4 + 22 + 22);
+    assert.equal(usageStats.byFeature.triage.calls, 2);
+    assert.equal(usageStats.byFeature.log_summary.calls, 1);
+    assert.equal(usageStats.byFeature.memory.calls, 1);
+    assert.equal(usageStats.byFeature.note_polish.calls, 2);
+    assert.equal(usageStats.lastModel, 'gemini-2.5-flash');
+    assert.equal(usageStats.lastProtocol, 'google');
+
+    // 9. Graceful fallback on unreachable server
     const fallbackLog = await summarizeErrorLogWithLlm(
       'pay-service',
       'ERROR timeout on downstream service call',

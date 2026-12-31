@@ -18,6 +18,7 @@ import type {
   IssueTimelineEvent,
   IssueUserOption,
   LlmHelperConfig,
+  LlmUsageStats,
   LogEntry,
   MemoryEntry,
   MemoryScope,
@@ -30,7 +31,13 @@ import type {
   TaskDeploymentRecord,
   WorkflowPreferences,
 } from '../shared/types';
-import { createDefaultLlmConfig } from './llmHelper';
+import {
+  accumulateLlmUsage,
+  createDefaultLlmConfig,
+  createEmptyLlmUsageStats,
+  normalizeLlmUsageStats,
+  type LlmUsageEvent,
+} from './llmHelper';
 import { appendRuleToAgentMemory, isDuplicateMemoryRule } from './memoryExtractor';
 
 const ENC_PREFIX = 'enc:v1:';
@@ -257,6 +264,7 @@ interface PersistedData {
   serviceAlerts: ServiceAlertRecord[];
   memorySuggestions: MemorySuggestion[];
   issueEvents: Record<string, IssueTimelineEvent[]>;
+  llmUsage?: LlmUsageStats;
   logs: LogEntry[];
 }
 
@@ -353,6 +361,7 @@ export class AppStore {
           serviceAlerts: Array.isArray(parsed.serviceAlerts) ? parsed.serviceAlerts.slice(0, 50) : [],
           memorySuggestions: Array.isArray(parsed.memorySuggestions) ? parsed.memorySuggestions.slice(0, 20) : [],
           issueEvents: parsed.issueEvents && typeof parsed.issueEvents === 'object' ? parsed.issueEvents : {},
+          llmUsage: normalizeLlmUsageStats(parsed.llmUsage),
           logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 300) : [],
         };
       }
@@ -372,6 +381,7 @@ export class AppStore {
       serviceAlerts: [],
       memorySuggestions: [],
       issueEvents: {},
+      llmUsage: createEmptyLlmUsageStats(),
       logs: [],
     };
   }
@@ -1105,6 +1115,23 @@ export class AppStore {
     if (this.data.memorySuggestions.length === before) return false;
     this.persist();
     return true;
+  }
+
+  // ---- LLM Token Usage ----
+  getLlmUsage(): LlmUsageStats {
+    return normalizeLlmUsageStats(this.data.llmUsage);
+  }
+
+  recordLlmUsage(event: LlmUsageEvent): LlmUsageStats {
+    this.data.llmUsage = accumulateLlmUsage(this.data.llmUsage, event);
+    this.persist();
+    return this.data.llmUsage;
+  }
+
+  resetLlmUsage(): LlmUsageStats {
+    this.data.llmUsage = createEmptyLlmUsageStats();
+    this.persist();
+    return this.data.llmUsage;
   }
 
   // ---- Logs ----

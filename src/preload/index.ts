@@ -63,6 +63,7 @@ const api: AgentiApi = {
   checkAgentsHealth: (agents, options) =>
     ipcRenderer.invoke('agenti:checkAgentsHealth', agents, options),
   testLlmConnection: (llm) => ipcRenderer.invoke('agenti:testLlmConnection', llm),
+  resetLlmUsage: () => ipcRenderer.invoke('agenti:resetLlmUsage'),
   polishHandoffNote: (params) => ipcRenderer.invoke('agenti:polishHandoffNote', params),
   onAgentHealthUpdated: (cb: (items: AgentHealthStatus[]) => void) => {
     const h = (_e: Electron.IpcRendererEvent, items: AgentHealthStatus[]) => cb(items);

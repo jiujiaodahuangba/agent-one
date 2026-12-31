@@ -75,6 +75,12 @@ const LLM_PRESETS: ReadonlyArray<{
     baseUrl: 'https://api.anthropic.com',
     model: 'claude-3-5-haiku-latest',
   },
+  {
+    label: 'Google Gemini',
+    protocol: 'google',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-2.5-flash',
+  },
 ];
 
 function renderGroupedModelOptions(models: AgentOptionItem[]) {
@@ -144,6 +150,17 @@ export function AgentsView({
       ...c,
       llm: { ...DEFAULT_LLM_CONFIG, ...(c.llm || {}), ...patch },
     }));
+  };
+
+  const llmUsage = snapshot.llmUsage;
+
+  const handleResetLlmUsage = async () => {
+    try {
+      await window.agenti.resetLlmUsage();
+      setNotice({ tone: 'info', text: '已清零轻量辅助模型的 Token 统计。' });
+    } catch (err) {
+      setNotice({ tone: 'error', text: (err as Error).message || '清零统计失败' });
+    }
   };
 
   const handleTestLlm = async () => {
@@ -276,9 +293,10 @@ export function AgentsView({
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="card-header" style={{ marginBottom: 0, alignItems: 'center' }}>
             <div style={{ minWidth: 0 }}>
-              <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                 <Sparkles size={15} style={{ color: 'var(--accent-text)' }} />
                 轻量辅助大模型（API Key · 只读决策层）
+                <StatusPill tone="neutral">Vercel AI SDK · Zod</StatusPill>
                 {llmDraft.enabled && llmDraft.apiKey?.trim() ? (
                   <StatusPill tone="success">已启用 · {llmDraft.model || '未填模型'}</StatusPill>
                 ) : llmDraft.enabled ? (
@@ -288,7 +306,7 @@ export function AgentsView({
                 )}
               </h3>
               <p className="card-desc">
-                仅用于缺陷自动分诊、异常日志摘要、记忆规则提炼与流转备注润色（不改代码、不替代 CLI 执行器；失败或未配置自动回退规则引擎）。API Key 经系统钥匙串加密保存。
+                基于 Vercel AI SDK + Zod 结构化校验，仅用于缺陷自动分诊、异常日志摘要、记忆规则提炼与流转备注润色（与下方 CLI 执行器完全并行、互不替代；失败或未配置自动回退规则引擎）。API Key 经系统钥匙串加密保存。
               </p>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
@@ -352,6 +370,7 @@ export function AgentsView({
               >
                 <option value="openai-compatible">OpenAI 兼容 (/chat/completions)</option>
                 <option value="anthropic">Anthropic (/v1/messages)</option>
+                <option value="google">Google Gemini (原生 v1beta)</option>
               </select>
             </div>
             <div className="field">
@@ -436,6 +455,45 @@ export function AgentsView({
               }
             />
           </SettingsList>
+
+          {llmUsage && llmUsage.totalCalls > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+                padding: '8px 11px',
+                borderRadius: 10,
+                background: 'var(--bg-subtle)',
+                border: '1px solid var(--border-subtle)',
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span>
+                  累计调用 <strong>{llmUsage.totalCalls}</strong> 次
+                </span>
+                <span className="mono" style={{ fontSize: 11.5 }}>
+                  输入 {llmUsage.promptTokens.toLocaleString()} · 输出 {llmUsage.completionTokens.toLocaleString()} · 共{' '}
+                  <strong>{llmUsage.totalTokens.toLocaleString()}</strong> tokens
+                </span>
+                {llmUsage.lastModel && (
+                  <span style={{ color: 'var(--text-muted)' }}>最近：{llmUsage.lastModel}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ height: 24, padding: '0 8px', fontSize: 11.5 }}
+                onClick={() => void handleResetLlmUsage()}
+              >
+                <RotateCcw size={11} /> 清零统计
+              </button>
+            </div>
+          )}
         </div>
 
         {draft.agents.map((agent, idx) => {
