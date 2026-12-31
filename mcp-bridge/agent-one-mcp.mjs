@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Agenti Zero-Dependency stdio MCP Bridge
+ * Agent One Zero-Dependency stdio MCP Bridge
  *
  * Bridges standard MCP JSON-RPC 2.0 messages over stdio (supporting both newline-delimited JSON
- * and Content-Length framed messages) to the running Agenti desktop app's loopback MCP server.
- * Strictly bound to the Agenti process lifecycle via mcp-runtime.json + PID liveness check.
+ * and Content-Length framed messages) to the running Agent One desktop app's loopback MCP server.
+ * Strictly bound to the Agent One process lifecycle via mcp-runtime.json + PID liveness check.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,11 +21,7 @@ function getRuntimeMetadataPath() {
   } else {
     baseDir = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
   }
-  const primary = path.join(baseDir, 'Agent One', 'mcp-runtime.json');
-  if (fs.existsSync(primary)) return primary;
-  const legacy = path.join(baseDir, 'Agenti', 'mcp-runtime.json');
-  if (fs.existsSync(legacy)) return legacy;
-  return primary;
+  return path.join(baseDir, 'Agent One', 'mcp-runtime.json');
 }
 
 function isPidAlive(pid) {

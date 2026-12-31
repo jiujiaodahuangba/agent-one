@@ -733,10 +733,10 @@ test('migrateLegacyConfigs merges BugPilot + Deploy configs and auto-links rules
 });
 
 // ============================================================================
-// 6. End-to-End Local MCP Server + agenti-mcp.mjs stdio Bridge & Approval Token Lifecycle
+// 6. End-to-End Local MCP Server + agent-one-mcp.mjs stdio Bridge & Approval Token Lifecycle
 // ============================================================================
 function spawnMcpBridge(env, framing = 'ndjson') {
-  const bridgePath = path.join(repoRoot, 'mcp-bridge', 'agenti-mcp.mjs');
+  const bridgePath = path.join(repoRoot, 'mcp-bridge', 'agent-one-mcp.mjs');
   const child = spawn(process.execPath, [bridgePath], {
     env: { ...process.env, ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -807,7 +807,7 @@ function spawnMcpBridge(env, framing = 'ndjson') {
   return { request, close };
 }
 
-test('End-to-end AgentiMcpServer + agenti-mcp.mjs stdio bridge: auth, 20 tools, waiting_approval -> token -> single-use anti-replay & stopped refusal', async () => {
+test('End-to-end AgentiMcpServer + agent-one-mcp.mjs stdio bridge: auth, 27 tools, waiting_approval -> token -> single-use anti-replay & stopped refusal', async () => {
   const userDataDir = makeTempDir('mcp');
   const policyGate = new PolicyGateRuntime();
   let deployCallCount = 0;
@@ -1021,7 +1021,7 @@ test('End-to-end AgentiMcpServer + agenti-mcp.mjs stdio bridge: auth, 20 tools, 
       capabilities: {},
       clientInfo: { name: 'test-client', version: '1.0.0' },
     });
-    assert.equal(initResp.result.serverInfo.name, 'agenti');
+    assert.equal(initResp.result.serverInfo.name, 'agent-one');
 
     const listResp = await client.request('tools/list');
     assert.equal(listResp.result.tools.length, 27);
@@ -1641,7 +1641,7 @@ test('Proactive autonomy engines: A(triage), B(log highlight), C(memory extracti
   // D: Pre-dispatch MCP verification for Claude (auto-injected) vs Custom
   const claudeCheck = verifyOrAutoRegisterAgentMcp({
     agent: baseCfg.agents[0],
-    bridgeScriptPath: '/mock/agenti-mcp.mjs',
+    bridgeScriptPath: '/mock/agent-one-mcp.mjs',
     mcpServerListening: true,
   });
   assert.equal(claudeCheck.registered, true);
@@ -1649,7 +1649,7 @@ test('Proactive autonomy engines: A(triage), B(log highlight), C(memory extracti
 
   const customCheck = verifyOrAutoRegisterAgentMcp({
     agent: baseCfg.agents[1],
-    bridgeScriptPath: '/mock/agenti-mcp.mjs',
+    bridgeScriptPath: '/mock/agent-one-mcp.mjs',
     mcpServerListening: true,
   });
   assert.equal(customCheck.registered, false);

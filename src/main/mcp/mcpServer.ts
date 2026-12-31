@@ -869,7 +869,7 @@ export class AgentiMcpServer {
         result: {
           protocolVersion: MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: 'agenti', version: '0.1.0' },
+          serverInfo: { name: 'agent-one', version: '0.1.0' },
         },
       };
     }

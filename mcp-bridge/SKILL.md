@@ -1,5 +1,5 @@
 ---
-name: agenti
+name: agent-one
 description: Unified local R&D delivery agent workbench (multi-source issues, dependency impact detection, multi-stack Java/Frontend/Node build & deploy, policy-gated git push & issue handoff) exposed via built-in local MCP Server.
 ---
 
@@ -14,9 +14,9 @@ Point your Coding Agent (T3 Code, Codex, Claude Code, Antigravity, CodeBuddy, Cu
 ```json
 {
   "mcpServers": {
-    "agenti": {
+    "agent-one": {
       "command": "node",
-      "args": ["<USER_HOME>/.agenti/mcp/agenti-mcp.mjs"]
+      "args": ["<USER_HOME>/.agent-one/mcp/agent-one-mcp.mjs"]
     }
   }
 }

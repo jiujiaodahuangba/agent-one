@@ -4,11 +4,11 @@ import path from 'node:path';
 import type { AgentConfig, AgentMcpCheckResult, McpClientRegistrationStatus } from '../../shared/types';
 
 export function getInstalledBridgeDir(): string {
-  return path.join(os.homedir(), '.agenti', 'mcp');
+  return path.join(os.homedir(), '.agent-one', 'mcp');
 }
 
 export function getInstalledBridgeScriptPath(): string {
-  return path.join(getInstalledBridgeDir(), 'agenti-mcp.mjs');
+  return path.join(getInstalledBridgeDir(), 'agent-one-mcp.mjs');
 }
 
 /**
@@ -22,7 +22,7 @@ export function resolveBundledBridgeDir(devRepoRoot: string): string | null {
   candidates.push(path.join(devRepoRoot, 'mcp-bridge'));
 
   for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, 'agenti-mcp.mjs'))) {
+    if (fs.existsSync(path.join(dir, 'agent-one-mcp.mjs'))) {
       return path.resolve(dir);
     }
   }
@@ -30,8 +30,8 @@ export function resolveBundledBridgeDir(devRepoRoot: string): string | null {
 }
 
 /**
- * Copy latest `agenti-mcp.mjs` and companion files to stable `~/.agenti/mcp/` path so
- * external MCP clients keep a fixed command path across Agenti upgrades.
+ * Copy latest `agent-one-mcp.mjs` and companion files to stable `~/.agent-one/mcp/` path so
+ * external MCP clients keep a fixed command path across Agent One upgrades.
  */
 export function syncBridgeToStableUserDir(devRepoRoot: string): {
   ok: boolean;
@@ -46,7 +46,7 @@ export function syncBridgeToStableUserDir(devRepoRoot: string): {
   }
   try {
     fs.mkdirSync(targetDir, { recursive: true });
-    for (const fileName of ['agenti-mcp.mjs', 'SKILL.md']) {
+    for (const fileName of ['agent-one-mcp.mjs', 'SKILL.md']) {
       const src = path.join(sourceDir, fileName);
       if (fs.existsSync(src)) {
         fs.copyFileSync(src, path.join(targetDir, fileName));
@@ -91,27 +91,27 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
   const jsonSnippet = buildStdioMcpJsonSnippet(bridgeScriptPath);
   const codexSnippet = buildCodexTomlSnippet(bridgeScriptPath);
 
-  const checkJsonHasAgenti = (filePath: string): boolean => {
+  const checkJsonHasAgentOne = (filePath: string): boolean => {
     try {
       if (!fs.existsSync(filePath)) return false;
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      return Boolean(raw?.mcpServers?.['agent-one'] || raw?.mcpServers?.agenti);
+      return Boolean(raw?.mcpServers?.['agent-one']);
     } catch {
       return false;
     }
   };
 
-  const checkTomlHasAgenti = (filePath: string): boolean => {
+  const checkTomlHasAgentOne = (filePath: string): boolean => {
     try {
       if (!fs.existsSync(filePath)) return false;
       const raw = fs.readFileSync(filePath, 'utf8');
-      return /\[mcp_servers\.(?:agent-one|agenti)\]/i.test(raw);
+      return /\[mcp_servers\.agent-one\]/i.test(raw);
     } catch {
       return false;
     }
   };
 
-  const checkT3HasAgenti = (): { registered: boolean; configPath?: string } => {
+  const checkT3HasAgentOne = (): { registered: boolean; configPath?: string } => {
     const candidates = [
       path.join(home, '.t3', 'userdata', 'settings.json'),
       path.join(home, '.t3', 'mcp.json'),
@@ -121,27 +121,19 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       try {
         if (!fs.existsSync(filePath)) continue;
         const text = fs.readFileSync(filePath, 'utf8');
-        if (/"(?:agent-one|agenti)"\s*:/.test(text) && /agenti-mcp\.mjs/i.test(text)) {
+        if (/"agent-one"\s*:/.test(text) && /agent-one-mcp\.mjs/i.test(text)) {
           return { registered: true, configPath: filePath };
         }
         const raw = JSON.parse(text);
-        if (
-          raw?.mcpServers?.['agent-one'] ||
-          raw?.mcpServers?.agenti ||
-          raw?.mcp?.servers?.['agent-one'] ||
-          raw?.mcp?.servers?.agenti
-        ) {
+        if (raw?.mcpServers?.['agent-one'] || raw?.mcp?.servers?.['agent-one']) {
           return { registered: true, configPath: filePath };
         }
         if (Array.isArray(raw?.mcpServers)) {
-          const hit = raw.mcpServers.some((s: any) => {
-            const key = String(s?.name || s?.id || '').toLowerCase();
-            return (
-              key === 'agent-one' ||
-              key === 'agenti' ||
-              JSON.stringify(s || '').includes('agenti-mcp.mjs')
-            );
-          });
+          const hit = raw.mcpServers.some(
+            (s: any) =>
+              String(s?.name || s?.id || '').toLowerCase() === 'agent-one' ||
+              JSON.stringify(s || '').includes('agent-one-mcp.mjs'),
+          );
           if (hit) return { registered: true, configPath: filePath };
         }
       } catch {
@@ -156,14 +148,14 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
   const agyConfig = path.join(home, '.gemini', 'antigravity', 'mcp_config.json');
   const cursorConfig = path.join(home, '.cursor', 'mcp.json');
   const codebuddyConfig = path.join(home, '.codebuddy', 'mcp.json');
-  const t3Check = checkT3HasAgenti();
+  const t3Check = checkT3HasAgentOne();
 
   return [
     {
       client: 'claude',
       label: 'Claude Code',
       configPath: claudeConfig,
-      registered: checkJsonHasAgenti(claudeConfig),
+      registered: checkJsonHasAgentOne(claudeConfig),
       installed: fs.existsSync(claudeConfig) || fs.existsSync(path.join(home, '.claude')),
       snippet: jsonSnippet,
       note: 'Agent One 调度 Claude Code 时亦会自动注入 --mcp-config，无需额外配置即可使用',
@@ -172,7 +164,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       client: 'codex',
       label: 'OpenAI Codex',
       configPath: codexConfig,
-      registered: checkTomlHasAgenti(codexConfig),
+      registered: checkTomlHasAgentOne(codexConfig),
       installed: fs.existsSync(path.dirname(codexConfig)),
       snippet: codexSnippet,
       note: '注册后可在 Codex 终端与 Agent One 线程中自动发现 agent-one MCP 工具',
@@ -192,7 +184,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       client: 'antigravity',
       label: 'Antigravity',
       configPath: agyConfig,
-      registered: checkJsonHasAgenti(agyConfig),
+      registered: checkJsonHasAgentOne(agyConfig),
       installed: fs.existsSync(path.dirname(agyConfig)),
       snippet: jsonSnippet,
     },
@@ -200,7 +192,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       client: 'codebuddy',
       label: 'CodeBuddy CLI',
       configPath: codebuddyConfig,
-      registered: checkJsonHasAgenti(codebuddyConfig),
+      registered: checkJsonHasAgentOne(codebuddyConfig),
       installed: fs.existsSync(path.dirname(codebuddyConfig)),
       snippet: jsonSnippet,
     },
@@ -208,7 +200,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       client: 'cursor',
       label: 'Cursor',
       configPath: cursorConfig,
-      registered: checkJsonHasAgenti(cursorConfig),
+      registered: checkJsonHasAgentOne(cursorConfig),
       installed: fs.existsSync(path.dirname(cursorConfig)),
       snippet: jsonSnippet,
     },
@@ -239,9 +231,9 @@ export function registerMcpClientConfig(
       fs.mkdirSync(path.dirname(tomlPath), { recursive: true });
       let content = fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '';
       const block = buildCodexTomlSnippet(bridgeScriptPath);
-      if (/\[mcp_servers\.(?:agent-one|agenti)\]/i.test(content)) {
+      if (/\[mcp_servers\.agent-one\]/i.test(content)) {
         content = content.replace(
-          /\[mcp_servers\.(?:agent-one|agenti)\][\s\S]*?(?=\r?\n\[|\s*$)/i,
+          /\[mcp_servers\.agent-one\][\s\S]*?(?=\r?\n\[|\s*$)/i,
           block,
         );
       } else {
@@ -279,7 +271,6 @@ export function registerMcpClientConfig(
     if (!parsed.mcpServers || typeof parsed.mcpServers !== 'object') {
       parsed.mcpServers = {};
     }
-    delete parsed.mcpServers.agenti;
     parsed.mcpServers['agent-one'] = {
       command: 'node',
       args: [bridgeScriptPath],

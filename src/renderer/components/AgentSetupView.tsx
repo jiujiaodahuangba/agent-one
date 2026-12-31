@@ -6,7 +6,6 @@ import {
   Brain,
   Bug,
   Check,
-  Download,
   FolderSearch,
   KeyRound,
   Link2,
@@ -148,25 +147,6 @@ export function AgentSetupView({
               : res.warnings[0] || `已将 ${res.rootDir} 记为工作区目录`,
         });
       }
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const handleImportLegacy = async () => {
-    setBusy('import');
-    setNotice(null);
-    try {
-      const res = await window.agenti.importLegacyConfigs();
-      if (!res.ok || !res.summary) {
-        setNotice({ tone: 'warn', text: res.error || '未发现可迁移的旧版 BugPilot / Deploy 配置' });
-        return;
-      }
-      const s = res.summary;
-      setNotice({
-        tone: s.warnings.length > 0 ? 'warn' : 'success',
-        text: `一键迁移完成：来源 ${s.importedSources} · 服务器 ${s.importedServers} · 服务 ${s.importedServices} · 路由 ${s.importedRules} · 分工 ${s.importedRoleEntries} · 环境 ${s.importedEnvironments}`,
-      });
     } finally {
       setBusy('');
     }
@@ -432,7 +412,7 @@ export function AgentSetupView({
             <div>
               <h3 className="card-title">2. 给 Agent 钥匙 & 自动发现项目</h3>
               <p className="card-desc">
-                只需提供代码文件夹和平台凭据（或一键导入旧配置），技术栈与依赖拓扑由 Agent 自动识别
+                只需提供代码文件夹和平台凭据，技术栈与依赖拓扑由 Agent 自动识别
               </p>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -444,15 +424,6 @@ export function AgentSetupView({
               >
                 <FolderSearch size={13} />
                 {busy === 'scan' ? '扫描中...' : '选目录自动发现'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={busy === 'import'}
-                onClick={() => void handleImportLegacy()}
-              >
-                <Download size={13} />
-                {busy === 'import' ? '迁移中...' : '一键导入旧配置'}
               </button>
               <button
                 type="button"

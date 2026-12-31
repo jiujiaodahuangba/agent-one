@@ -251,14 +251,6 @@ export class AppStore {
     this.userDir = customUserDir || app.getPath('userData');
     fs.mkdirSync(this.userDir, { recursive: true });
     this.dataFile = path.join(this.userDir, 'agent-one-data.json');
-    const legacySameDirFile = path.join(this.userDir, 'agenti-data.json');
-    if (!fs.existsSync(this.dataFile) && fs.existsSync(legacySameDirFile)) {
-      try {
-        fs.copyFileSync(legacySameDirFile, this.dataFile);
-      } catch {
-        // ignore
-      }
-    }
     this.data = this.load();
   }
 
