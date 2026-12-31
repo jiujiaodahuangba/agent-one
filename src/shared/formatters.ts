@@ -1,4 +1,12 @@
-import type { AgentConfig, AutonomyLevel, DispatchMode, ServiceStack, TaskPhase } from './types';
+import type {
+  AgentConfig,
+  AutonomyLevel,
+  DeliveryTask,
+  DispatchMode,
+  ServiceStack,
+  TaskMessage,
+  TaskPhase,
+} from './types';
 
 export function formatDuration(ms?: number): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
@@ -14,6 +22,89 @@ export function formatDuration(ms?: number): string {
     return `${minutes}m ${seconds}s`;
   }
   return `${seconds}s`;
+}
+
+/**
+ * Computes active AI execution time by summing each (user -> last assistant) turn interval,
+ * excluding idle gaps while waiting for the user or approvals between turns.
+ */
+export function computeActiveMessagesDurationMs(messages?: TaskMessage[]): number {
+  if (!Array.isArray(messages) || messages.length === 0) return 0;
+  let total = 0;
+  let turnStartMs: number | null = null;
+  let turnEndMs: number | null = null;
+
+  for (const m of messages) {
+    if (m.role === 'system') continue;
+    const ts = Date.parse(m.createdAt || '');
+    if (!Number.isFinite(ts)) continue;
+
+    if (m.role === 'user') {
+      if (turnStartMs !== null && turnEndMs !== null && turnEndMs >= turnStartMs) {
+        total += turnEndMs - turnStartMs;
+      }
+      turnStartMs = ts;
+      turnEndMs = null;
+    } else if (m.role === 'assistant' && turnStartMs !== null && ts >= turnStartMs) {
+      turnEndMs = ts;
+    }
+  }
+  if (turnStartMs !== null && turnEndMs !== null && turnEndMs >= turnStartMs) {
+    total += turnEndMs - turnStartMs;
+  }
+  return total;
+}
+
+/**
+ * Computes the duration of the turn that produced the assistant message at `assistantIdx`.
+ */
+export function computeTurnDurationMs(
+  messages: TaskMessage[] | undefined,
+  assistantIdx: number,
+): number | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  const target = messages[assistantIdx];
+  if (!target || target.role !== 'assistant') return undefined;
+  const endTs = Date.parse(target.createdAt || '');
+  if (!Number.isFinite(endTs)) return undefined;
+  for (let i = assistantIdx - 1; i >= 0; i -= 1) {
+    if (messages[i].role !== 'user') continue;
+    const startTs = Date.parse(messages[i].createdAt || '');
+    if (Number.isFinite(startTs) && endTs >= startTs) {
+      return endTs - startTs;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Computes the duration of the latest completed (user -> assistant) turn pair.
+ */
+export function computeLatestTurnDurationMs(messages?: TaskMessage[]): number {
+  if (!Array.isArray(messages) || messages.length === 0) return 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'assistant') {
+      return computeTurnDurationMs(messages, i) || 0;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Accurate task duration for badges and telemetry:
+ * Async T3 Code threads previously recorded only the 1-2s `t3 thread start/send` CLI enqueue call,
+ * so prefer actual message turn intervals for T3 tasks (and fallback cleanly for CLI agents).
+ */
+export function computeTaskDisplayDurationMs(
+  task: Pick<DeliveryTask, 'agentKind' | 'messages' | 'totalDurationMs' | 'lastDurationMs'>,
+): number {
+  const fromMessages = computeActiveMessagesDurationMs(task.messages);
+  const stored = task.totalDurationMs || task.lastDurationMs || 0;
+  if (task.agentKind === 't3') {
+    return fromMessages > 0 ? fromMessages : stored;
+  }
+  return stored > 0 ? stored : fromMessages;
 }
 
 export function formatModeShortLabel(mode: DispatchMode): string {

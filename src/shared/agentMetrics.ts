@@ -1,3 +1,4 @@
+import { computeTaskDisplayDurationMs } from './formatters';
 import type {
   AgentDeliveryMetrics,
   AgentiSnapshot,
@@ -85,7 +86,7 @@ export function computeAgentDeliveryMetrics(
   const waitingApprovalTasks = tasks.filter((t) => t.status === 'waiting_approval').length;
 
   const durations = tasks
-    .map((t) => t.totalDurationMs || t.lastDurationMs || 0)
+    .map((t) => computeTaskDisplayDurationMs(t))
     .filter((ms) => ms > 0);
   const avgDurationMs =
     durations.length > 0

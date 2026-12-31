@@ -7,6 +7,10 @@ import {
   resolveApprovalOptions,
 } from '../shared/approvalOptions';
 import { searchSimilarHistoricalCases } from '../shared/caseSearch';
+import {
+  computeActiveMessagesDurationMs,
+  computeLatestTurnDurationMs,
+} from '../shared/formatters';
 import { isIssueOpen } from '../shared/issueFilters';
 import { resolveEffectiveGates } from '../shared/policy';
 import { resolveEffectivePromptTemplate } from '../shared/promptDefaults';
@@ -1987,6 +1991,7 @@ export class AgentiOrchestrator {
       }
 
       const durationMs = Date.now() - startMs;
+      const isAsyncRunning = agent.kind === 't3' && res.status === 'running';
       task.sessionId = res.sessionId || task.sessionId;
       task.workDir = res.workDir;
       // If a brand-new isolated worktree was created, its dirty baseline is empty
@@ -1996,8 +2001,10 @@ export class AgentiOrchestrator {
       ) {
         task.baselineDirtyFiles = {};
       }
-      task.lastDurationMs = durationMs;
-      task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+      if (!isAsyncRunning) {
+        task.lastDurationMs = durationMs;
+        task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+      }
       task.streamingText = undefined;
       task.streamingSteps = undefined;
       task.rawLog = res.rawLog;
@@ -2014,7 +2021,7 @@ export class AgentiOrchestrator {
             model: task.model,
             reasoningEffort: task.reasoningEffort,
             mode: task.mode,
-            durationMs,
+            durationMs: isAsyncRunning ? undefined : durationMs,
           },
         });
       }
@@ -2186,6 +2193,7 @@ export class AgentiOrchestrator {
       }
 
       const durationMs = Date.now() - startMs;
+      const isAsyncRunning = agent.kind === 't3' && res.status === 'running';
       task.sessionId = res.sessionId || task.sessionId;
       task.workDir = res.workDir;
       // If a brand-new isolated worktree was created, its dirty baseline is empty
@@ -2195,8 +2203,10 @@ export class AgentiOrchestrator {
       ) {
         task.baselineDirtyFiles = {};
       }
-      task.lastDurationMs = durationMs;
-      task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+      if (!isAsyncRunning) {
+        task.lastDurationMs = durationMs;
+        task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+      }
       task.streamingText = undefined;
       task.streamingSteps = undefined;
       task.rawLog = res.rawLog;
@@ -2213,7 +2223,7 @@ export class AgentiOrchestrator {
             model: task.model,
             reasoningEffort: task.reasoningEffort,
             mode: task.mode,
-            durationMs,
+            durationMs: isAsyncRunning ? undefined : durationMs,
           },
         });
       }
@@ -2442,6 +2452,30 @@ export class AgentiOrchestrator {
         task.updatedAt = new Date().toISOString();
         this.store.upsertTask(task);
         this.emitState();
+      }
+      if (
+        hadMessageDelta ||
+        (prevStatus === 'running' &&
+          (task.status === 'completed' || task.status === 'failed' || task.status === 'stopped'))
+      ) {
+        const activeMs = computeActiveMessagesDurationMs(task.messages);
+        const lastTurnMs = computeLatestTurnDurationMs(task.messages);
+        if (activeMs > 0 && task.totalDurationMs !== activeMs) {
+          task.totalDurationMs = activeMs;
+          changed = true;
+        }
+        if (lastTurnMs > 0 && task.lastDurationMs !== lastTurnMs) {
+          task.lastDurationMs = lastTurnMs;
+          changed = true;
+        } else if (prevStatus === 'running' && activeMs <= 0 && task.runStartedAt) {
+          const runStart = Date.parse(task.runStartedAt);
+          if (Number.isFinite(runStart)) {
+            const wallMs = Math.max(0, Date.now() - runStart);
+            task.lastDurationMs = wallMs;
+            task.totalDurationMs = (task.totalDurationMs || 0) + wallMs;
+            changed = true;
+          }
+        }
       }
       if (
         prevStatus === 'running' &&
@@ -2686,10 +2720,13 @@ export class AgentiOrchestrator {
         }
 
         const durationMs = Date.now() - startMs;
+        const isAsyncRunning = effectiveAgent.kind === 't3' && out.status === 'running';
         task.sessionId = out.sessionId || task.sessionId;
         if (out.workDir) task.workDir = out.workDir;
-        task.lastDurationMs = durationMs;
-        task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+        if (!isAsyncRunning) {
+          task.lastDurationMs = durationMs;
+          task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+        }
         task.streamingText = undefined;
         task.streamingSteps = undefined;
         if (out.rawLog) task.rawLog = out.rawLog;
@@ -2706,7 +2743,7 @@ export class AgentiOrchestrator {
               model: task.model,
               reasoningEffort: task.reasoningEffort,
               mode: nextMode,
-              durationMs,
+              durationMs: isAsyncRunning ? undefined : durationMs,
             },
           });
         }
@@ -3058,8 +3095,11 @@ export class AgentiOrchestrator {
           },
         });
         const durationMs = Date.now() - startMs;
-        task.lastDurationMs = durationMs;
-        task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+        const isAsyncRunning = agent.kind === 't3' && out.status === 'running';
+        if (!isAsyncRunning) {
+          task.lastDurationMs = durationMs;
+          task.totalDurationMs = (task.totalDurationMs || 0) + durationMs;
+        }
         task.streamingText = undefined;
         task.streamingSteps = undefined;
         if (out.assistantText) {
@@ -3074,7 +3114,7 @@ export class AgentiOrchestrator {
               model: task.model,
               reasoningEffort: task.reasoningEffort,
               mode: task.mode,
-              durationMs,
+              durationMs: isAsyncRunning ? undefined : durationMs,
             },
           });
         }

@@ -35,6 +35,8 @@ import {
 import { parseUnifiedDiffLines } from '../../shared/codeHighlight';
 import { buildMergedIssueTimeline } from '../../shared/issueTimeline';
 import {
+  computeTaskDisplayDurationMs,
+  computeTurnDurationMs,
   formatAutonomyLabel,
   formatDuration,
   formatEffortShortLabel,
@@ -379,6 +381,11 @@ export function ThreadView({
     return () => clearInterval(timer);
   }, [isRunning, task.runStartedAt]);
 
+  const taskDisplayDurationMs = useMemo(
+    () => computeTaskDisplayDurationMs(task),
+    [task.agentKind, task.messages, task.totalDurationMs, task.lastDurationMs],
+  );
+
   return (
     <div className="thread-layout">
       {/* Header */}
@@ -503,9 +510,12 @@ export function ThreadView({
           <StatusPill tone="accent">
             <Clock size={11} /> 运行中 {formatDuration(liveElapsedMs)}
           </StatusPill>
-        ) : task.totalDurationMs ? (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <Clock size={12} /> {formatDuration(task.totalDurationMs)}
+        ) : taskDisplayDurationMs > 0 ? (
+          <span
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            title="按各轮 AI 实际执行耗时累计（不含人工等待间隔）"
+          >
+            <Clock size={12} /> {formatDuration(taskDisplayDurationMs)}
           </span>
         ) : null}
         <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -876,7 +886,17 @@ export function ThreadView({
                         : '用户指令'
                       : m.meta?.agentName || task.agentName}
                     {m.meta?.model ? ` · ${m.meta.model}` : ''}
-                    {m.meta?.durationMs ? ` · ${formatDuration(m.meta.durationMs)}` : ''}
+                    {m.role === 'assistant'
+                      ? (() => {
+                          const turnMs =
+                            task.agentKind === 't3'
+                              ? computeTurnDurationMs(task.messages, idx)
+                              : m.meta?.durationMs ?? computeTurnDurationMs(task.messages, idx);
+                          return turnMs ? ` · ${formatDuration(turnMs)}` : '';
+                        })()
+                      : m.meta?.durationMs
+                        ? ` · ${formatDuration(m.meta.durationMs)}`
+                        : ''}
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     {isInitialLongPrompt && (

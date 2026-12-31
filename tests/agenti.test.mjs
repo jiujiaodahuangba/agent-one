@@ -33,6 +33,7 @@ const sqlGuardMod = await import('../dist-electron/main/env-tools/sqlGuard.js');
 const httpVerifyMod = await import('../dist-electron/main/env-tools/httpVerify.js');
 const caseSearchMod = await import('../dist-electron/shared/caseSearch.js');
 const metricsMod = await import('../dist-electron/shared/agentMetrics.js');
+const formattersMod = await import('../dist-electron/shared/formatters.js');
 const llmMod = await import('../dist-electron/main/llmHelper.js');
 
 const {
@@ -1776,6 +1777,43 @@ test('approvalOptions normalizes explicit options, extracts 方案 A/B/C from as
   assert.equal(
     formatOptionShortBadge({ id: 'opt-x', label: '这是一个特别特别长的无冒号选项标签文本' }).length <= 10,
     true,
+  );
+
+  // Duration calculation excludes idle user waits between turns and overrides T3 1-2s enqueue stubs
+  const {
+    computeActiveMessagesDurationMs,
+    computeTurnDurationMs,
+    computeTaskDisplayDurationMs,
+  } = formattersMod.default || formattersMod;
+  const sampleMsgs = [
+    { role: 'system', text: 'auto-triage', createdAt: '2026-12-31T01:00:00.000Z' },
+    { role: 'user', text: 'turn 1', createdAt: '2026-12-31T01:00:10.000Z' },
+    { role: 'assistant', text: 'reply 1', createdAt: '2026-12-31T01:02:10.000Z' }, // 120s
+    // 20-minute idle user gap excluded!
+    { role: 'user', text: 'turn 2', createdAt: '2026-12-31T01:22:10.000Z' },
+    { role: 'assistant', text: 'step 2a', createdAt: '2026-12-31T01:23:00.000Z' }, // 50s
+    { role: 'assistant', text: 'step 2b', createdAt: '2026-12-31T01:24:10.000Z' }, // 120s total for turn 2
+  ];
+  assert.equal(computeActiveMessagesDurationMs(sampleMsgs), 240_000);
+  assert.equal(computeTurnDurationMs(sampleMsgs, 2), 120_000);
+  assert.equal(computeTurnDurationMs(sampleMsgs, 5), 120_000);
+  assert.equal(
+    computeTaskDisplayDurationMs({
+      agentKind: 't3',
+      messages: sampleMsgs,
+      totalDurationMs: 1_500, // bogus CLI enqueue stub
+      lastDurationMs: 1_200,
+    }),
+    240_000,
+  );
+  assert.equal(
+    computeTaskDisplayDurationMs({
+      agentKind: 'codex',
+      messages: sampleMsgs,
+      totalDurationMs: 95_000,
+      lastDurationMs: 95_000,
+    }),
+    95_000,
   );
 
   const note = formatSelectedOptionNote(resolved[1], '优先今天发版');
