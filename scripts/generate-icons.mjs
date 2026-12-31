@@ -1,6 +1,6 @@
 /**
  * Pure Node.js 4x4 supersampled anti-aliased icon generator for Agenti:
- * Outputs assets/icon.png (256x256) and multi-resolution assets/icon.ico (16/24/32/48/64/256).
+ * Outputs assets/icon.png (1024x1024 for macOS .icns / HiDPI) and multi-resolution assets/icon.ico (16/24/32/48/64/256).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -155,7 +155,7 @@ function samplePixel(nx, ny) {
 }
 
 function renderIcon(size) {
-  const ss = size <= 32 ? 4 : 3;
+  const ss = size >= 512 ? 2 : size <= 32 ? 4 : 3;
   const buf = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -218,9 +218,10 @@ function buildIco(pngBuffersWithSizes) {
   return Buffer.concat([header, ...dirEntries, ...pngBuffersWithSizes.map((x) => x.data)]);
 }
 
-const sizes = [256, 64, 48, 32, 24, 16];
-const rendered = sizes.map((size) => ({ size, data: renderIcon(size) }));
+const icoSizes = [256, 64, 48, 32, 24, 16];
+const renderedIco = icoSizes.map((size) => ({ size, data: renderIcon(size) }));
+const png1024 = renderIcon(1024);
 
-fs.writeFileSync(path.join(OUT_DIR, 'icon.png'), rendered[0].data);
-fs.writeFileSync(path.join(OUT_DIR, 'icon.ico'), buildIco(rendered));
-console.log(`[gen:icons] Generated ${path.join(OUT_DIR, 'icon.png')} and ${path.join(OUT_DIR, 'icon.ico')}`);
+fs.writeFileSync(path.join(OUT_DIR, 'icon.png'), png1024);
+fs.writeFileSync(path.join(OUT_DIR, 'icon.ico'), buildIco(renderedIco));
+console.log(`[gen:icons] Generated ${path.join(OUT_DIR, 'icon.png')} (1024x1024) and ${path.join(OUT_DIR, 'icon.ico')}`);

@@ -16,7 +16,10 @@
     "dev": "concurrently -k \"npm:dev:renderer\" \"wait-on http://127.0.0.1:5174 && npm run build:main && electron .\"",
     "gen:icons": "node scripts/generate-icons.mjs",
     "dist": "npm run build && electron-builder --win nsis",
-    "dist:dir": "npm run build && electron-builder --win --dir"
+    "dist:dir": "npm run build && electron-builder --win --dir",
+    "dist:mac": "npm run build && electron-builder --mac dmg zip",
+    "dist:mac:arm64": "npm run build && electron-builder --mac dmg --arm64",
+    "dist:mac:x64": "npm run build && electron-builder --mac dmg --x64"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.150",
