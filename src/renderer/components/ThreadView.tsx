@@ -252,6 +252,15 @@ export function ThreadView({
     [taskApprovals],
   );
 
+  // Auto-scroll to bottom when opening a thread with pending approval or when a new approval arrives
+  useEffect(() => {
+    if (pendingApprovals.length > 0) {
+      requestAnimationFrame(() => {
+        bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      });
+    }
+  }, [task.id, pendingApprovals.length]);
+
   const boundIssue = useMemo(
     () => issues.find((i) => i.key === task.issueKey),
     [issues, task.issueKey],
@@ -644,143 +653,6 @@ export function ThreadView({
           </div>
         )}
 
-        {/* 1. Structured Pending Approval Cards */}
-        {pendingApprovals.map((apr) => {
-          const options = resolveApprovalOptions(apr, task.messages);
-          const selectedOption =
-            options.find((o) => o.id === selectedApprovalOptions[apr.id]) ||
-            options.find((o) => o.recommended) ||
-            options[0];
-          const hasPreviewDetails = Boolean(
-            apr.preview.proposedAction ||
-              (apr.preview.services && apr.preview.services.length > 0) ||
-              (apr.preview.files && apr.preview.files.length > 0) ||
-              apr.preview.proposedAssignee ||
-              apr.preview.proposedComment,
-          );
-          return (
-          <div key={apr.id} className="delivery-card approval-card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ShieldAlert size={18} style={{ color: 'var(--warn)' }} />
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 14 }}>待人工审批：{apr.title}</div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{apr.reason}</div>
-                </div>
-              </div>
-              <StatusPill tone="warn">{apr.kind}</StatusPill>
-            </div>
-
-            {apr.preview.riskSignals && apr.preview.riskSignals.length > 0 && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
-                {apr.preview.riskSignals.map((sig) => (
-                  <StatusPill key={sig} tone="danger">
-                    <AlertTriangle size={11} /> {sig}
-                  </StatusPill>
-                ))}
-              </div>
-            )}
-
-            {options.length > 0 && (
-              <ApprovalOptionsSelector
-                options={options}
-                selectedId={selectedOption?.id || ''}
-                onSelect={(optionId) =>
-                  setSelectedApprovalOptions((prev) => ({ ...prev, [apr.id]: optionId }))
-                }
-              />
-            )}
-
-            {hasPreviewDetails && (
-            <div
-              style={{
-                marginTop: 10,
-                padding: '9px 12px',
-                borderRadius: 8,
-                background: 'var(--bg-surface-2)',
-                fontSize: 12.5,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              {apr.preview.proposedAction && (
-                <div>
-                  <strong>拟执行操作：</strong>
-                  <span className="mono">{apr.preview.proposedAction}</span>
-                </div>
-              )}
-              {apr.preview.services && apr.preview.services.length > 0 && (
-                <div>
-                  <strong>涉及服务：</strong>
-                  {apr.preview.services.join(' → ')}
-                </div>
-              )}
-              {apr.preview.files && apr.preview.files.length > 0 && (
-                <div>
-                  <strong>涉及文件：</strong>
-                  <span className="mono">{apr.preview.files.join(', ')}</span>
-                </div>
-              )}
-              {apr.preview.proposedAssignee && (
-                <div>
-                  <strong>拟指派人：</strong>
-                  {apr.preview.proposedAssignee}
-                </div>
-              )}
-              {apr.preview.proposedComment && (
-                <div>
-                  <strong>拟写入备注：</strong>
-                  <pre style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>
-                    {apr.preview.proposedComment}
-                  </pre>
-                </div>
-              )}
-            </div>
-            )}
-
-            <div className="approval-card-actions">
-              <input
-                className="input input-sm"
-                placeholder="可选：补充指示给 AI（例如：仅发后端、或改转派给前端）..."
-                value={approvalNotes[apr.id] || ''}
-                onChange={(e) =>
-                  setApprovalNotes((prev) => ({ ...prev, [apr.id]: e.target.value }))
-                }
-              />
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                title="静默关闭此审批单，不唤醒 AI"
-                disabled={decidingId === apr.id}
-                onClick={() => void handleDismissApproval(apr)}
-              >
-                <EyeOff size={13} /> 忽略
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-danger"
-                disabled={decidingId === apr.id}
-                onClick={() => void handleApprovalDecision(apr, false)}
-              >
-                <XCircle size={13} /> 拒绝
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-success"
-                disabled={decidingId === apr.id}
-                onClick={() => void handleApprovalDecision(apr, true)}
-              >
-                <Check size={13} />{' '}
-                {selectedOption
-                  ? `确认 ${formatOptionShortBadge(selectedOption)} 并继续`
-                  : '批准并自动继续'}
-              </button>
-            </div>
-          </div>
-          );
-        })}
-
         {/* 2. Impact & Release Plan Card */}
         {task.impact && (
           <div className="delivery-card">
@@ -1170,6 +1042,143 @@ export function ThreadView({
             )}
           </div>
         )}
+
+        {/* Pending Approval Cards (anchored at bottom of conversation right above composer) */}
+        {pendingApprovals.map((apr) => {
+          const options = resolveApprovalOptions(apr, task.messages);
+          const selectedOption =
+            options.find((o) => o.id === selectedApprovalOptions[apr.id]) ||
+            options.find((o) => o.recommended) ||
+            options[0];
+          const hasPreviewDetails = Boolean(
+            apr.preview.proposedAction ||
+              (apr.preview.services && apr.preview.services.length > 0) ||
+              (apr.preview.files && apr.preview.files.length > 0) ||
+              apr.preview.proposedAssignee ||
+              apr.preview.proposedComment,
+          );
+          return (
+          <div key={apr.id} className="delivery-card approval-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <ShieldAlert size={18} style={{ color: 'var(--warn)' }} />
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 14 }}>待人工审批：{apr.title}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{apr.reason}</div>
+                </div>
+              </div>
+              <StatusPill tone="warn">{apr.kind}</StatusPill>
+            </div>
+
+            {apr.preview.riskSignals && apr.preview.riskSignals.length > 0 && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+                {apr.preview.riskSignals.map((sig) => (
+                  <StatusPill key={sig} tone="danger">
+                    <AlertTriangle size={11} /> {sig}
+                  </StatusPill>
+                ))}
+              </div>
+            )}
+
+            {options.length > 0 && (
+              <ApprovalOptionsSelector
+                options={options}
+                selectedId={selectedOption?.id || ''}
+                onSelect={(optionId) =>
+                  setSelectedApprovalOptions((prev) => ({ ...prev, [apr.id]: optionId }))
+                }
+              />
+            )}
+
+            {hasPreviewDetails && (
+            <div
+              style={{
+                marginTop: 10,
+                padding: '9px 12px',
+                borderRadius: 8,
+                background: 'var(--bg-surface-2)',
+                fontSize: 12.5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              {apr.preview.proposedAction && (
+                <div>
+                  <strong>拟执行操作：</strong>
+                  <span className="mono">{apr.preview.proposedAction}</span>
+                </div>
+              )}
+              {apr.preview.services && apr.preview.services.length > 0 && (
+                <div>
+                  <strong>涉及服务：</strong>
+                  {apr.preview.services.join(' → ')}
+                </div>
+              )}
+              {apr.preview.files && apr.preview.files.length > 0 && (
+                <div>
+                  <strong>涉及文件：</strong>
+                  <span className="mono">{apr.preview.files.join(', ')}</span>
+                </div>
+              )}
+              {apr.preview.proposedAssignee && (
+                <div>
+                  <strong>拟指派人：</strong>
+                  {apr.preview.proposedAssignee}
+                </div>
+              )}
+              {apr.preview.proposedComment && (
+                <div>
+                  <strong>拟写入备注：</strong>
+                  <pre style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>
+                    {apr.preview.proposedComment}
+                  </pre>
+                </div>
+              )}
+            </div>
+            )}
+
+            <div className="approval-card-actions">
+              <input
+                className="input input-sm"
+                placeholder="可选：补充指示给 AI（例如：仅发后端、或改转派给前端）..."
+                value={approvalNotes[apr.id] || ''}
+                onChange={(e) =>
+                  setApprovalNotes((prev) => ({ ...prev, [apr.id]: e.target.value }))
+                }
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                title="静默关闭此审批单，不唤醒 AI"
+                disabled={decidingId === apr.id}
+                onClick={() => void handleDismissApproval(apr)}
+              >
+                <EyeOff size={13} /> 忽略
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={decidingId === apr.id}
+                onClick={() => void handleApprovalDecision(apr, false)}
+              >
+                <XCircle size={13} /> 拒绝
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-success"
+                disabled={decidingId === apr.id}
+                onClick={() => void handleApprovalDecision(apr, true)}
+              >
+                <Check size={13} />{' '}
+                {selectedOption
+                  ? `确认 ${formatOptionShortBadge(selectedOption)} 并继续`
+                  : '批准并自动继续'}
+              </button>
+            </div>
+          </div>
+          );
+        })}
 
         <div ref={bottomRef} />
         {showScrollBottom && (
