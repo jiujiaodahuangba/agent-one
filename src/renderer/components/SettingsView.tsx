@@ -192,95 +192,101 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="settings-inline-bar">
-            <label className="settings-inline-item">
-              <span>定时监控间隔</span>
-              <input
-                className="input input-sm"
-                type="number"
-                min={1}
-                max={120}
-                value={draft.monitor.pollIntervalMinutes}
-                onChange={(e) =>
-                  mutate((c) => ({
-                    ...c,
-                    monitor: { ...c.monitor, pollIntervalMinutes: Math.max(1, Number(e.target.value) || 5) },
-                  }))
-                }
-              />
-              <span className="settings-inline-unit">分钟</span>
+          <div className="settings-param-grid">
+            <label className="settings-param-cell">
+              <span className="settings-param-label">定时监控间隔</span>
+              <div className="settings-param-control">
+                <input
+                  className="input input-sm"
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={draft.monitor.pollIntervalMinutes}
+                  onChange={(e) =>
+                    mutate((c) => ({
+                      ...c,
+                      monitor: { ...c.monitor, pollIntervalMinutes: Math.max(1, Number(e.target.value) || 5) },
+                    }))
+                  }
+                />
+                <span className="settings-inline-unit">分钟</span>
+              </div>
             </label>
-            <span className="settings-inline-sep" />
-            <label className="settings-inline-item">
-              <span>AI 任务最大并发</span>
-              <input
-                className="input input-sm"
-                type="number"
-                min={1}
-                max={6}
-                value={draft.dispatch.maxConcurrent}
-                onChange={(e) =>
-                  mutate((c) => ({
-                    ...c,
-                    dispatch: { ...c.dispatch, maxConcurrent: Math.max(1, Number(e.target.value) || 2) },
-                  }))
-                }
-              />
-              <span className="settings-inline-unit">个</span>
+            <label className="settings-param-cell">
+              <span className="settings-param-label">AI 任务最大并发</span>
+              <div className="settings-param-control">
+                <input
+                  className="input input-sm"
+                  type="number"
+                  min={1}
+                  max={6}
+                  value={draft.dispatch.maxConcurrent}
+                  onChange={(e) =>
+                    mutate((c) => ({
+                      ...c,
+                      dispatch: { ...c.dispatch, maxConcurrent: Math.max(1, Number(e.target.value) || 2) },
+                    }))
+                  }
+                />
+                <span className="settings-inline-unit">个</span>
+              </div>
             </label>
-            <span className="settings-inline-sep" />
-            <label className="settings-inline-item" title="单轮执行最大挂钟时长，0 表示不限">
-              <span>单轮超时</span>
-              <input
-                className="input input-sm"
-                type="number"
-                min={0}
-                max={240}
-                value={draft.dispatch.taskTimeoutMinutes ?? 30}
-                onChange={(e) =>
-                  mutate((c) => ({
-                    ...c,
-                    dispatch: { ...c.dispatch, taskTimeoutMinutes: Math.max(0, Number(e.target.value) || 0) },
-                  }))
-                }
-              />
-              <span className="settings-inline-unit">分</span>
+            <label className="settings-param-cell" title="单轮执行最大挂钟时长，0 表示不限">
+              <span className="settings-param-label">单轮超时</span>
+              <div className="settings-param-control">
+                <input
+                  className="input input-sm"
+                  type="number"
+                  min={0}
+                  max={240}
+                  value={draft.dispatch.taskTimeoutMinutes ?? 30}
+                  onChange={(e) =>
+                    mutate((c) => ({
+                      ...c,
+                      dispatch: { ...c.dispatch, taskTimeoutMinutes: Math.max(0, Number(e.target.value) || 0) },
+                    }))
+                  }
+                />
+                <span className="settings-inline-unit">分</span>
+              </div>
             </label>
-            <span className="settings-inline-sep" />
-            <label className="settings-inline-item" title="无输出与无 MCP 活动时的静默熔断时长，0 表示不限">
-              <span>静默熔断</span>
-              <input
-                className="input input-sm"
-                type="number"
-                min={0}
-                max={120}
-                value={draft.dispatch.idleTimeoutMinutes ?? 12}
-                onChange={(e) =>
-                  mutate((c) => ({
-                    ...c,
-                    dispatch: { ...c.dispatch, idleTimeoutMinutes: Math.max(0, Number(e.target.value) || 0) },
-                  }))
-                }
-              />
-              <span className="settings-inline-unit">分</span>
+            <label className="settings-param-cell" title="无输出与无 MCP 活动时的静默熔断时长，0 表示不限">
+              <span className="settings-param-label">静默熔断</span>
+              <div className="settings-param-control">
+                <input
+                  className="input input-sm"
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={draft.dispatch.idleTimeoutMinutes ?? 12}
+                  onChange={(e) =>
+                    mutate((c) => ({
+                      ...c,
+                      dispatch: { ...c.dispatch, idleTimeoutMinutes: Math.max(0, Number(e.target.value) || 0) },
+                    }))
+                  }
+                />
+                <span className="settings-inline-unit">分</span>
+              </div>
             </label>
-            <span className="settings-inline-sep" />
-            <label className="settings-inline-item" title="已完结且干净的隔离 Worktree 自动回收时间，0 表示不自动清理">
-              <span>Worktree 回收</span>
-              <input
-                className="input input-sm"
-                type="number"
-                min={0}
-                max={720}
-                value={draft.dispatch.worktreeRetentionHours ?? 72}
-                onChange={(e) =>
-                  mutate((c) => ({
-                    ...c,
-                    dispatch: { ...c.dispatch, worktreeRetentionHours: Math.max(0, Number(e.target.value) || 0) },
-                  }))
-                }
-              />
-              <span className="settings-inline-unit">时</span>
+            <label className="settings-param-cell" title="已完结且干净的隔离 Worktree 自动回收时间，0 表示不自动清理">
+              <span className="settings-param-label">Worktree 回收</span>
+              <div className="settings-param-control">
+                <input
+                  className="input input-sm"
+                  type="number"
+                  min={0}
+                  max={720}
+                  value={draft.dispatch.worktreeRetentionHours ?? 72}
+                  onChange={(e) =>
+                    mutate((c) => ({
+                      ...c,
+                      dispatch: { ...c.dispatch, worktreeRetentionHours: Math.max(0, Number(e.target.value) || 0) },
+                    }))
+                  }
+                />
+                <span className="settings-inline-unit">时</span>
+              </div>
             </label>
           </div>
         </div>
