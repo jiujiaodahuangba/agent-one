@@ -33,10 +33,21 @@ export type SettingsSection =
   | 'templates'
   | 'policy';
 
+type SettingsNavTone =
+  | 'rose'
+  | 'indigo'
+  | 'sky'
+  | 'amber'
+  | 'emerald'
+  | 'violet'
+  | 'slate'
+  | 'teal';
+
 interface SettingsNavItem {
   id: SettingsSection;
   label: string;
   icon: LucideIcon;
+  tone: SettingsNavTone;
 }
 
 export const SETTINGS_GROUPS: ReadonlyArray<{
@@ -46,23 +57,23 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
   {
     label: '接入准备',
     items: [
-      { id: 'sources', label: '缺陷来源', icon: Bug },
-      { id: 'agents', label: 'AI 执行器', icon: Bot },
-      { id: 'assets', label: '项目与服务', icon: Boxes },
-      { id: 'templates', label: '模板与分工', icon: BookOpen },
+      { id: 'sources', label: '缺陷来源', icon: Bug, tone: 'rose' },
+      { id: 'agents', label: 'AI 执行器', icon: Bot, tone: 'indigo' },
+      { id: 'assets', label: '项目与服务', icon: Boxes, tone: 'sky' },
+      { id: 'templates', label: '模板与分工', icon: BookOpen, tone: 'amber' },
     ],
   },
   {
     label: '交付与运维',
     items: [
-      { id: 'policy', label: '门禁与 MCP', icon: ShieldCheck },
-      { id: 'release', label: '发布控制台', icon: Rocket },
+      { id: 'policy', label: '门禁与 MCP', icon: ShieldCheck, tone: 'emerald' },
+      { id: 'release', label: '发布控制台', icon: Rocket, tone: 'violet' },
     ],
   },
   {
     label: '系统',
     items: [
-      { id: 'settings', label: '系统与日志', icon: Settings },
+      { id: 'settings', label: '系统与日志', icon: Settings, tone: 'slate' },
     ],
   },
 ];
@@ -109,7 +120,7 @@ export function AppSettingsView({
       <aside className="settings-nav" aria-label="设置分组导航">
         <div className="settings-nav-head">
           <span className="settings-nav-title">
-            <Settings size={14} />
+            <Settings size={15} />
             设置
           </span>
           <span className="settings-nav-count" title="本机可用 AI 引擎数">
@@ -117,27 +128,29 @@ export function AppSettingsView({
           </span>
         </div>
 
-        {SETTINGS_GROUPS.map((group) => (
-          <div key={group.label} className="settings-nav-group">
-            <div className="settings-nav-group-label">{group.label}</div>
-            {group.items.map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                className={`settings-nav-item ${section === id ? 'active' : ''}`}
-                onClick={() => onSectionChange(id)}
-              >
-                <Icon size={14} />
-                <span>{label}</span>
-                {id === 'policy' && pendingApprovalsCount > 0 && (
-                  <span className="tab-dot-warn" title={`${pendingApprovalsCount} 项待审批`} />
-                )}
-              </button>
-            ))}
-          </div>
-        ))}
-
-        <div className="settings-nav-spacer" />
+        <div className="settings-nav-body">
+          {SETTINGS_GROUPS.map((group) => (
+            <div key={group.label} className="settings-nav-group">
+              <div className="settings-nav-group-label">{group.label}</div>
+              {group.items.map(({ id, label, icon: Icon, tone }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`settings-nav-item ${section === id ? 'active' : ''}`}
+                  onClick={() => onSectionChange(id)}
+                >
+                  <span className={`settings-nav-icon is-${tone}`}>
+                    <Icon size={13} />
+                  </span>
+                  <span className="settings-nav-label">{label}</span>
+                  {id === 'policy' && pendingApprovalsCount > 0 && (
+                    <span className="tab-dot-warn" title={`${pendingApprovalsCount} 项待审批`} />
+                  )}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
 
         <div className="settings-nav-footer">
           <button
@@ -146,8 +159,10 @@ export function AppSettingsView({
             onClick={onOpenSetup}
             title="返回连接与记忆简化引导页"
           >
-            <KeyRound size={14} />
-            <span>连接与记忆</span>
+            <span className="settings-nav-icon is-teal">
+              <KeyRound size={13} />
+            </span>
+            <span className="settings-nav-label">连接与记忆</span>
           </button>
         </div>
       </aside>
