@@ -94,7 +94,6 @@ export function AppSettingsView({
   checkingHealth,
   onRefreshHealth,
   onSaveConfig,
-  onOpenTask,
   onOpenSetup,
 }: {
   snapshot: AgentiSnapshot;
@@ -104,11 +103,9 @@ export function AppSettingsView({
   checkingHealth: boolean;
   onRefreshHealth: (force?: boolean, targetAgents?: AgentConfig[]) => Promise<void>;
   onSaveConfig: (next: AppConfig) => Promise<boolean>;
-  onOpenTask: (taskId: string) => void;
   onOpenSetup: () => void;
 }) {
-  const { config, status } = snapshot;
-  const pendingApprovalsCount = status.pendingApprovalCount;
+  const { config } = snapshot;
   const availableEngines = config.agents.filter((a) => agentHealthMap[a.id]?.available);
 
   useEffect(() => {
@@ -143,9 +140,6 @@ export function AppSettingsView({
                     <Icon size={13} />
                   </span>
                   <span className="settings-nav-label">{label}</span>
-                  {id === 'policy' && pendingApprovalsCount > 0 && (
-                    <span className="tab-dot-warn" title={`${pendingApprovalsCount} 项待审批`} />
-                  )}
                 </button>
               ))}
             </div>
@@ -201,7 +195,6 @@ export function AppSettingsView({
           <PolicyMcpView
             snapshot={snapshot}
             onSaveConfig={onSaveConfig}
-            onOpenTask={onOpenTask}
           />
         )}
       </div>

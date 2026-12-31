@@ -9,14 +9,7 @@ import {
   Plug,
   Save,
   ShieldCheck,
-  ShieldAlert,
-  XCircle,
 } from 'lucide-react';
-import {
-  formatOptionShortBadge,
-  formatSelectedOptionNote,
-  resolveApprovalOptions,
-} from '../../shared/approvalOptions';
 import type {
   AgentiSnapshot,
   AppConfig,
@@ -25,7 +18,6 @@ import type {
   SafetyGates,
 } from '../../shared/types';
 import {
-  ApprovalOptionsSelector,
   NoticeBanner,
   SettingsList,
   SettingsRow,
@@ -36,11 +28,9 @@ import {
 export function PolicyMcpView({
   snapshot,
   onSaveConfig,
-  onOpenTask,
 }: {
   snapshot: AgentiSnapshot;
   onSaveConfig: (next: AppConfig) => Promise<boolean>;
-  onOpenTask: (taskId: string) => void;
 }) {
   const [draft, setDraft] = useState<AppConfig>(snapshot.config);
   const [dirty, setDirty] = useState(false);
@@ -48,7 +38,6 @@ export function PolicyMcpView({
   const [clients, setClients] = useState<McpClientRegistrationStatus[]>([]);
   const [copiedClient, setCopiedClient] = useState('');
   const [expandedSnippets, setExpandedSnippets] = useState<Record<string, boolean>>({});
-  const [selectedApprovalOptions, setSelectedApprovalOptions] = useState<Record<string, string>>({});
   const [showAllClients, setShowAllClients] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
 
@@ -85,8 +74,6 @@ export function PolicyMcpView({
       setSaving(false);
     }
   };
-
-  const pendingApprovals = snapshot.approvals.filter((a) => a.status === 'pending');
 
   const retainedAgentKinds = useMemo(
     () => new Set(snapshot.config.agents.map((a) => a.kind)),
@@ -132,102 +119,6 @@ export function PolicyMcpView({
 
       <div className="view-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {notice && <NoticeBanner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />}
-
-        {/* Pending Approvals Queue */}
-        {pendingApprovals.length > 0 && (
-          <div className="card approval-card">
-            <div className="card-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ShieldAlert size={16} style={{ color: 'var(--warn)' }} />
-                <h3 className="card-title">待处理人工审批队列 ({pendingApprovals.length})</h3>
-              </div>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {pendingApprovals.map((apr) => {
-                const linkedTask = snapshot.tasks.find((t) => t.id === apr.taskId);
-                const options = resolveApprovalOptions(apr, linkedTask?.messages);
-                const selectedOption =
-                  options.find((o) => o.id === selectedApprovalOptions[apr.id]) ||
-                  options.find((o) => o.recommended) ||
-                  options[0];
-                return (
-                  <div
-                    key={apr.id}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 6,
-                      padding: '9px 12px',
-                      borderRadius: 8,
-                      background: 'var(--bg-surface-2)',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontWeight: 650 }}>{apr.title}</div>
-                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{apr.reason}</div>
-                      </div>
-                      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                        {apr.taskId && (
-                          <button type="button" className="btn btn-sm" onClick={() => onOpenTask(apr.taskId)}>
-                            查看线程
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-ghost"
-                          title="静默关闭此审批单，不唤醒 AI"
-                          onClick={() => void window.agenti.dismissApproval({ approvalId: apr.id })}
-                        >
-                          忽略
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          onClick={() => void window.agenti.rejectRequest({ approvalId: apr.id })}
-                        >
-                          <XCircle size={12} /> 拒绝
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-success"
-                          onClick={() =>
-                            void window.agenti.approveRequest({
-                              approvalId: apr.id,
-                              userNote: selectedOption ? formatSelectedOptionNote(selectedOption) : undefined,
-                            })
-                          }
-                        >
-                          <Check size={12} />{' '}
-                          {selectedOption
-                            ? `批准 ${formatOptionShortBadge(selectedOption)}`
-                            : '批准'}
-                        </button>
-                      </div>
-                    </div>
-                    {options.length > 0 && (
-                      <ApprovalOptionsSelector
-                        options={options}
-                        selectedId={selectedOption?.id || ''}
-                        onSelect={(optionId) =>
-                          setSelectedApprovalOptions((prev) => ({ ...prev, [apr.id]: optionId }))
-                        }
-                        compact
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
 
         {/* Global Master Kill Switch & Safety Gates */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

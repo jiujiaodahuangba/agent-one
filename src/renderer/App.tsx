@@ -274,7 +274,6 @@ export function App() {
     );
   }
 
-  const pendingApprovalsCount = snapshot.status.pendingApprovalCount;
   const isMac = window.agenti.platform === 'darwin';
 
   return (
@@ -542,18 +541,10 @@ export function App() {
               type="button"
               className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
               title={sidebarCollapsed ? '设置（高级运维与详细配置）' : '打开高级运维与详细配置'}
-              onClick={() => openSettings(pendingApprovalsCount > 0 ? 'policy' : undefined)}
+              onClick={() => openSettings()}
             >
               <Settings size={16} />
-              {!sidebarCollapsed && (
-                <>
-                  <span>设置</span>
-                  {pendingApprovalsCount > 0 ? (
-                    <span className="nav-badge warn">{pendingApprovalsCount} 待审</span>
-                  ) : null}
-                </>
-              )}
-              {sidebarCollapsed && pendingApprovalsCount > 0 && <span className="rail-dot warn" />}
+              {!sidebarCollapsed && <span>设置</span>}
             </button>
           </div>
         </aside>
@@ -627,10 +618,6 @@ export function App() {
               checkingHealth={checkingHealth}
               onRefreshHealth={refreshAgentsHealth}
               onSaveConfig={handleSaveConfig}
-              onOpenTask={(tid) => {
-                setSelectedTaskId(tid);
-                setActiveTab('thread');
-              }}
               onOpenSetup={() => setActiveTab('setup')}
             />
           )}
