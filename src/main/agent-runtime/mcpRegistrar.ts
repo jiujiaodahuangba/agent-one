@@ -66,7 +66,7 @@ export function buildStdioMcpJsonSnippet(bridgeScriptPath: string): string {
   return JSON.stringify(
     {
       mcpServers: {
-        agenti: {
+        'agent-one': {
           command: 'node',
           args: [bridgeScriptPath],
         },
@@ -80,7 +80,7 @@ export function buildStdioMcpJsonSnippet(bridgeScriptPath: string): string {
 export function buildCodexTomlSnippet(bridgeScriptPath: string): string {
   const escaped = bridgeScriptPath.replace(/\\/g, '\\\\');
   return [
-    '[mcp_servers.agenti]',
+    '[mcp_servers.agent-one]',
     'command = "node"',
     `args = ["${escaped}"]`,
   ].join('\n');
@@ -95,7 +95,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
     try {
       if (!fs.existsSync(filePath)) return false;
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      return Boolean(raw?.mcpServers?.agenti);
+      return Boolean(raw?.mcpServers?.['agent-one'] || raw?.mcpServers?.agenti);
     } catch {
       return false;
     }
@@ -105,7 +105,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
     try {
       if (!fs.existsSync(filePath)) return false;
       const raw = fs.readFileSync(filePath, 'utf8');
-      return /\[mcp_servers\.agenti\]/i.test(raw);
+      return /\[mcp_servers\.(?:agent-one|agenti)\]/i.test(raw);
     } catch {
       return false;
     }
@@ -121,19 +121,27 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       try {
         if (!fs.existsSync(filePath)) continue;
         const text = fs.readFileSync(filePath, 'utf8');
-        if (/"agenti"\s*:/.test(text) && /agenti-mcp\.mjs/i.test(text)) {
+        if (/"(?:agent-one|agenti)"\s*:/.test(text) && /agenti-mcp\.mjs/i.test(text)) {
           return { registered: true, configPath: filePath };
         }
         const raw = JSON.parse(text);
-        if (raw?.mcpServers?.agenti || raw?.mcp?.servers?.agenti) {
+        if (
+          raw?.mcpServers?.['agent-one'] ||
+          raw?.mcpServers?.agenti ||
+          raw?.mcp?.servers?.['agent-one'] ||
+          raw?.mcp?.servers?.agenti
+        ) {
           return { registered: true, configPath: filePath };
         }
         if (Array.isArray(raw?.mcpServers)) {
-          const hit = raw.mcpServers.some(
-            (s: any) =>
-              String(s?.name || s?.id || '').toLowerCase() === 'agenti' ||
-              JSON.stringify(s || '').includes('agenti-mcp.mjs'),
-          );
+          const hit = raw.mcpServers.some((s: any) => {
+            const key = String(s?.name || s?.id || '').toLowerCase();
+            return (
+              key === 'agent-one' ||
+              key === 'agenti' ||
+              JSON.stringify(s || '').includes('agenti-mcp.mjs')
+            );
+          });
           if (hit) return { registered: true, configPath: filePath };
         }
       } catch {
@@ -167,7 +175,7 @@ export function inspectMcpClientRegistrations(bridgeScriptPath: string): McpClie
       registered: checkTomlHasAgenti(codexConfig),
       installed: fs.existsSync(path.dirname(codexConfig)),
       snippet: codexSnippet,
-      note: '注册后可在 Codex 终端与 Agent One 线程中自动发现 agenti MCP 工具',
+      note: '注册后可在 Codex 终端与 Agent One 线程中自动发现 agent-one MCP 工具',
     },
     {
       client: 't3',
@@ -231,9 +239,9 @@ export function registerMcpClientConfig(
       fs.mkdirSync(path.dirname(tomlPath), { recursive: true });
       let content = fs.existsSync(tomlPath) ? fs.readFileSync(tomlPath, 'utf8') : '';
       const block = buildCodexTomlSnippet(bridgeScriptPath);
-      if (/\[mcp_servers\.agenti\]/i.test(content)) {
+      if (/\[mcp_servers\.(?:agent-one|agenti)\]/i.test(content)) {
         content = content.replace(
-          /\[mcp_servers\.agenti\][\s\S]*?(?=\r?\n\[|\s*$)/i,
+          /\[mcp_servers\.(?:agent-one|agenti)\][\s\S]*?(?=\r?\n\[|\s*$)/i,
           block,
         );
       } else {
@@ -271,7 +279,8 @@ export function registerMcpClientConfig(
     if (!parsed.mcpServers || typeof parsed.mcpServers !== 'object') {
       parsed.mcpServers = {};
     }
-    parsed.mcpServers.agenti = {
+    delete parsed.mcpServers.agenti;
+    parsed.mcpServers['agent-one'] = {
       command: 'node',
       args: [bridgeScriptPath],
     };
@@ -379,7 +388,7 @@ export function verifyOrAutoRegisterAgentMcp(params: {
     configPath: status?.configPath,
     message:
       agent.kind === 't3'
-        ? 'T3 Code 尚未检测到 Agent One MCP 配置，请复制配置片段注册（或使用 t3_mcp_server_update）以解锁 20 个工具'
+        ? 'T3 Code 尚未检测到 Agent One MCP 配置，请复制配置片段注册（或使用 t3_mcp_server_update）以解锁 27 个工具'
         : `${agent.name} 尚未注册 Agent One MCP，点击「一键接通」即可自动写入`,
   };
 }

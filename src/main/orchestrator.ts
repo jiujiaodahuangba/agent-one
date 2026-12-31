@@ -931,7 +931,7 @@ export class AgentiOrchestrator {
       this.store.addLog('success', 'mcp', check.message);
       task.messages.push({
         role: 'system',
-        text: `🔌 ${check.message}，本轮可直接调用 Agent One 20 个安全工具。`,
+        text: `🔌 ${check.message}，本轮可直接调用 Agent One 27 个安全工具。`,
         createdAt: new Date().toISOString(),
       });
     } else if (!check.registered || !check.mcpServerListening) {

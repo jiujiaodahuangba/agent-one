@@ -490,8 +490,8 @@ export function AgentHomeView({
                   <Plug size={14} style={{ color: 'var(--warn)', flexShrink: 0 }} />
                   <span style={{ fontSize: 12.25, color: 'var(--text-secondary)' }}>
                     {!status.mcpListening
-                      ? '本地 MCP Server 未启动，执行器暂无法调用 20 个安全交付工具。'
-                      : `当前执行器「${selectedAgent.name}」尚未接通 Agent One MCP（20 个交付工具）。`}
+                      ? '本地 MCP Server 未启动，执行器暂无法调用 27 个安全交付工具。'
+                      : `当前执行器「${selectedAgent.name}」尚未接通 Agent One MCP（27 个交付工具）。`}
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
