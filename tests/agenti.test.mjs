@@ -1949,6 +1949,8 @@ test('shouldIgnoreStaleT3Idle prevents premature completed flip after send and m
   );
   assert.equal(updated.messages.find((m) => m.text === '已定位')?.meta?.agentName, 'T3 Code');
   assert.ok(updated.messages.some((m) => m.text === '已完成修复并发布'));
+  assert.equal(updated.messages[0].role, 'system');
+  assert.equal(updated.messages[updated.messages.length - 1].text, '已完成修复并发布');
 });
 
 // ============================================================================

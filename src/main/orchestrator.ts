@@ -829,16 +829,19 @@ export class AgentiOrchestrator {
 
       timedOutIds.push(task.id);
       this.store.addLog('error', 'agent', `任务 ${task.id} 超时熔断：${reason}，已自动停止并释放并发槽位`);
-      await this.stopTask(task.id);
+      const stopRes = await this.stopTask(task.id, { silentInterruptWarning: true });
       const latest = this.store.getTask(task.id);
       if (latest) {
         latest.status = 'failed';
         latest.phase = 'failed';
         latest.error = `执行超时自动熔断：${reason}`;
         latest.updatedAt = new Date(nowMs).toISOString();
+        const interruptHint = stopRes.warning
+          ? '；未中断 T3 Code 后台线程，如需彻底停止请在 T3 界面操作'
+          : '';
         latest.messages.push({
           role: 'system',
-          text: `⏱️ ${latest.error}（已自动释放并发队列槽位，可点击底部「继续处理」手动重试）。`,
+          text: `⏱️ ${latest.error}（已自动释放并发队列槽位${interruptHint}，可点击底部「继续处理」手动重试）。`,
           createdAt: latest.updatedAt,
         });
         this.store.upsertTask(latest);
@@ -2239,7 +2242,10 @@ export class AgentiOrchestrator {
     }
   }
 
-  async stopTask(taskId: string): Promise<{ ok: boolean; error?: string; warning?: string }> {
+  async stopTask(
+    taskId: string,
+    opts?: { silentInterruptWarning?: boolean },
+  ): Promise<{ ok: boolean; error?: string; warning?: string }> {
     this.pendingStopTaskIds.add(taskId);
     const hadAbortController = this.abortControllers.has(taskId);
     this.dispatchQueue.cancel(taskId);
@@ -2258,11 +2264,13 @@ export class AgentiOrchestrator {
         } else {
           warning = `本地已停止跟踪，但未能中断 T3 Code 后台线程：${intr.error || '未知原因'}`;
           this.store.addLog('warn', 'agent', `${warning} (task=${taskId}, thread=${task.sessionId})`);
-          task.messages.push({
-            role: 'system',
-            text: `⚠️ ${warning}`,
-            createdAt: new Date().toISOString(),
-          });
+          if (!opts?.silentInterruptWarning) {
+            task.messages.push({
+              role: 'system',
+              text: `⚠️ ${warning}`,
+              createdAt: new Date().toISOString(),
+            });
+          }
         }
       }
     }

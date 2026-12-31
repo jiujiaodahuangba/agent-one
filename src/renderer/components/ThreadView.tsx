@@ -978,10 +978,13 @@ export function ThreadView({
           })}
 
         {/* Conversation Messages */}
-        {task.messages.map((m, idx) => {
-          const isInitialLongPrompt = idx === 0 && m.role === 'user' && m.text.length > 360;
-          const firstLine = m.text.split(/\r?\n/)[0] || '初始派发指令';
-          return (
+        {(() => {
+          const firstUserIdx = task.messages.findIndex((msg) => msg.role === 'user');
+          return task.messages.map((m, idx) => {
+            const isInitialLongPrompt =
+              idx === firstUserIdx && m.role === 'user' && m.text.length > 360;
+            const firstLine = m.text.split(/\r?\n/)[0] || '初始派发指令';
+            return (
             <div key={idx} className={`msg-bubble ${m.role}`}>
               {m.role !== 'system' && (
                 <div
@@ -1051,7 +1054,8 @@ export function ThreadView({
               )}
             </div>
           );
-        })}
+          });
+        })()}
 
         {/* Live Streaming Output */}
         {isRunning && (task.streamingText || (task.streamingSteps && task.streamingSteps.length > 0)) && (

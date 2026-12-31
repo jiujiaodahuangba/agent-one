@@ -1785,8 +1785,22 @@ export function mergeSyncedT3Messages<
     return { messages: localMessages, changed: false };
   }
 
-  // Keep Agenti-only system notices (e.g. auto-triage badge, approval/interrupt notices)
-  const merged: T[] = [...mergedNonSystem, ...localSystems];
+  // Keep Agenti-only system notices at their chronological position (never stuck below newer replies)
+  const tagged: Array<{ msg: T; ts: number; groupOrder: number; idx: number }> = [];
+  mergedNonSystem.forEach((msg, idx) => {
+    const parsed = Date.parse(msg.createdAt || '');
+    tagged.push({ msg, ts: Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER, groupOrder: 1, idx });
+  });
+  localSystems.forEach((msg, idx) => {
+    const parsed = Date.parse(msg.createdAt || '');
+    tagged.push({ msg, ts: Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER, groupOrder: 0, idx });
+  });
+  tagged.sort((a, b) => {
+    if (a.ts !== b.ts) return a.ts - b.ts;
+    if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+    return a.idx - b.idx;
+  });
+  const merged: T[] = tagged.map((t) => t.msg);
   return { messages: merged, changed: true };
 }
 
