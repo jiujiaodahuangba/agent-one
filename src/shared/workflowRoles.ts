@@ -2,7 +2,6 @@ import type {
   IssueHandoffAction,
   IssueUserOption,
   RoleAssigneeEntry,
-  WorkflowPreferences,
   WorkflowRoleKey,
 } from './types';
 
@@ -279,42 +278,4 @@ export function buildQuickAssigneeChips(params: {
   }
 
   return chips.sort((a, b) => a.priority - b.priority);
-}
-
-export function migrateSavedContactsToRoleAssignees(
-  prefs: WorkflowPreferences,
-  sourceIds: string[],
-): boolean {
-  const legacy = Array.isArray(prefs.savedContacts) ? prefs.savedContacts : [];
-  if (legacy.length === 0 || sourceIds.length === 0) return false;
-  if (!prefs.roleAssigneesBySource) {
-    prefs.roleAssigneesBySource = {};
-  }
-  const validSourceSet = new Set(sourceIds);
-  for (const contact of legacy) {
-    const val = (contact.value || '').trim();
-    if (!val) continue;
-    const targets = contact.sourceId
-      ? validSourceSet.has(contact.sourceId)
-        ? [contact.sourceId]
-        : []
-      : sourceIds;
-    const roleKey = contact.role || 'other';
-    const roleLabel = getWorkflowRoleLabel(roleKey);
-    for (const srcId of targets) {
-      const list = prefs.roleAssigneesBySource[srcId] || [];
-      if (list.some((r) => r.value === val)) continue;
-      list.push({
-        id: contact.id || `role-mig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        roleKey,
-        roleLabel,
-        value: val,
-        account: (contact.account || val).trim(),
-        label: (contact.label || val).trim(),
-      });
-      prefs.roleAssigneesBySource[srcId] = list;
-    }
-  }
-  prefs.savedContacts = [];
-  return true;
 }

@@ -6,7 +6,6 @@ import { extractApprovalOptionsFromText, normalizeApprovalOptions } from '../../
 import { resolveEffectiveGates } from '../../shared/policy';
 import type {
   AppConfig,
-  ApprovalKind,
   ApprovalRecord,
   AutonomyLevel,
   BackupEntry,
@@ -636,7 +635,7 @@ function isAllowedWorkspaceRepo(
 
   for (const root of candidates) {
     if (isPathInsideOrEqual(targetDir, root)) return true;
-    const siblingWorktrees = path.join(path.dirname(path.resolve(root)), '.agenti-worktrees');
+    const siblingWorktrees = path.join(path.dirname(path.resolve(root)), '.agent-one-worktrees');
     if (isPathInsideOrEqual(targetDir, siblingWorktrees)) return true;
   }
   return false;

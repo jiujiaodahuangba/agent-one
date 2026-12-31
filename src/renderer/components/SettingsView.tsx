@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bell, Download, FileJson, FolderOpen, Save, Settings, Trash2, Upload, Webhook } from 'lucide-react';
 import type { AgentiSnapshot, AppConfig, ThemeMode } from '../../shared/types';
 import {

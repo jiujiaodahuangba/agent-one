@@ -16,7 +16,6 @@ const impactMod = await import('../dist-electron/main/release-engine/impactAnaly
 const queueMod = await import('../dist-electron/main/release-engine/releaseQueue.js');
 const engineMod = await import('../dist-electron/main/release-engine/releaseEngine.js');
 const gitMod = await import('../dist-electron/main/release-engine/gitService.js');
-const migratorMod = await import('../dist-electron/main/legacyMigrator.js');
 const gateMod = await import('../dist-electron/main/mcp/policyGate.js');
 const mcpMod = await import('../dist-electron/main/mcp/mcpServer.js');
 const promptMod = await import('../dist-electron/shared/promptDefaults.js');
@@ -48,7 +47,6 @@ const {
   integrateWorktreeToTargetBranch,
   safeRemoveGitWorktree,
 } = gitMod.default || gitMod;
-const { migrateLegacyConfigs } = migratorMod.default || migratorMod;
 const { PolicyGateRuntime } = gateMod.default || gateMod;
 const { AgentiMcpServer, AGENTI_MCP_TOOLS } = mcpMod.default || mcpMod;
 const { createDefaultPromptTemplates, DEFAULT_PROMPT_TEMPLATE_ID, FULL_AUTO_MCP_TEMPLATE } =
@@ -606,156 +604,6 @@ test('commitAndPushSelectedFiles commits only explicit files and rejects wildcar
 });
 
 // ============================================================================
-// 5. Legacy BugPilot + Deploy Config Migrator
-// ============================================================================
-test('migrateLegacyConfigs merges BugPilot + Deploy configs and auto-links rules to services by repoPath', () => {
-  const baseConfig = {
-    sources: [],
-    agents: [
-      { id: 'agent-t3', name: 'T3 Code', kind: 't3', enabled: true, cliPath: '' },
-      { id: 'agent-codex', name: 'OpenAI Codex', kind: 'codex', enabled: true, cliPath: '' },
-    ],
-    defaultAgentId: 'agent-codex',
-    servers: [],
-    services: [],
-    rules: [],
-    environments: [],
-    policy: {
-      allowAutonomousExecution: false,
-      defaultAutonomyLevel: 'approve-before-release',
-      gates: { ...DEFAULT_SAFETY_GATES },
-    },
-    monitor: { enabled: false, pollIntervalMinutes: 5, notifyOnAdded: true, notifyOnStatusChange: true },
-    webhook: { enabled: false, port: 19886 },
-    mcp: { enabled: true, preferredPort: 0, autoSyncBridge: true },
-    toast: { durationSeconds: 60, playSound: true, notifyOnTaskFinished: true, notifyOnApprovalRequired: true },
-    dispatch: {
-      defaultRepoPath: '',
-      extraRepoPaths: [],
-      defaultMode: 'worktree-fix',
-      maxConcurrent: 2,
-      defaultWorktreeBase: 'HEAD',
-      defaultPromptTemplate: FULL_AUTO_MCP_TEMPLATE,
-      promptTemplates: createDefaultPromptTemplates(),
-      defaultPromptTemplateId: DEFAULT_PROMPT_TEMPLATE_ID,
-    },
-    app: { theme: 'system', openAtLogin: false, minimizeToTray: true },
-  };
-  const basePrefs = {
-    savedContacts: [],
-    recentBySource: {},
-    lastBuildBySource: {},
-    defaultResolveAssigneeBySource: {},
-    defaultAssignAssigneeBySource: {},
-    roleAssigneesBySource: {},
-    lastConsumed: '',
-    preferWebResolveBySource: {},
-  };
-
-  const repoBiz = path.join(os.tmpdir(), 'workspace', 'svc-biz');
-  const repoSdk = path.join(os.tmpdir(), 'workspace', 'svc-sdk');
-
-  const bugpilotRaw = {
-    config: {
-      sources: [
-        {
-          id: 'src-zt-1',
-          name: 'Tracker #10',
-          kind: 'zentao',
-          enabled: true,
-          baseUrl: 'http://tracker.local/api.php/v1',
-          account: 'dev_user',
-          password: 'enc:v1:FAKE_CIPHER',
-        },
-      ],
-      agents: [{ id: 'agent-codex', name: 'Codex', kind: 'codex', enabled: true, cliPath: '', model: 'gpt-5.3' }],
-      environments: [
-        {
-          id: 'env-biz',
-          name: 'Biz DB',
-          enabled: true,
-          repoPath: repoBiz,
-          databases: [{ id: 'db1', name: 'mysql', kind: 'mysql', host: '10.0.0.5', password: 'enc:v1:DB_CIPHER' }],
-          services: [],
-          envVars: [],
-        },
-      ],
-      rules: [
-        {
-          id: 'rule-1',
-          name: 'Biz Rule',
-          enabled: true,
-          sourceId: 'src-zt-1',
-          keywords: 'order',
-          repoPath: repoBiz,
-          extraRepoPaths: [repoSdk],
-          agentId: 'agent-codex',
-          baseBranch: 'main',
-          mode: 'current-branch-fix',
-          autoDispatch: true,
-          extraPrompt: 'run tests',
-        },
-      ],
-      dispatch: {
-        promptTemplates: [
-          { id: 'tpl-user-1', name: 'Custom Team Flow', content: 'custom steps', builtin: false },
-        ],
-      },
-    },
-    workflowPrefs: {
-      preferWebResolveBySource: { 'src-zt-1': true },
-      roleAssigneesBySource: {
-        'src-zt-1': [
-          { id: 'r1', roleKey: 'frontend', roleLabel: '前端', value: 'fe_dev', account: 'fe_dev', label: 'FE Dev' },
-        ],
-      },
-    },
-  };
-
-  const deployRaw = {
-    config: {
-      sshHost: '10.0.0.20',
-      sshPort: 22,
-      sshUsername: 'ops',
-      authType: 'privateKey',
-      privateKeyPath: '/home/ops/.ssh/id_rsa',
-      containerName: 'runtime_box',
-      startShPath: '/data/webapps/start.sh',
-      startShBaseDir: '/data/webapps',
-      startShJarDir: '/data/webapps/jars',
-      startShLogDir: '/data/webapps/logs',
-      startShServices: [
-        { name: 'biz-srv', jar: 'biz.jar', port: 8081, env: 'env.biz', mode: 'managed', args: '', localProjectDir: repoBiz, localModule: 'server' },
-        { name: 'sdk-srv', jar: 'sdk.jar', port: 8082, env: 'env.sdk', mode: 'managed', args: '', localProjectDir: repoSdk, localModule: '' },
-      ],
-    },
-  };
-
-  const migrated = migrateLegacyConfigs({
-    currentConfig: baseConfig,
-    currentWorkflowPrefs: basePrefs,
-    bugpilotRaw,
-    deployRaw,
-    decryptSecret: (val) => (val === 'enc:v1:FAKE_CIPHER' ? 'decrypted_pw' : 'decrypted_db'),
-  });
-
-  assert.equal(migrated.summary.importedServers, 1);
-  assert.equal(migrated.summary.importedServices, 2);
-  assert.equal(migrated.summary.importedSources, 1);
-  assert.equal(migrated.summary.importedEnvironments, 1);
-  assert.equal(migrated.summary.importedTemplates, 1);
-  assert.equal(migrated.summary.importedRoleEntries, 1);
-  assert.equal(migrated.summary.importedRules, 1);
-
-  assert.equal(migrated.config.sources[0].password, 'decrypted_pw');
-  assert.equal(migrated.config.sources[0].shareCredentialsWithAgent, false);
-  assert.equal(migrated.config.rules[0].primaryServiceId, 'svc-mig-biz-srv');
-  assert.deepEqual(migrated.config.rules[0].relatedServiceIds, ['svc-mig-sdk-srv']);
-  assert.equal(migrated.workflowPrefs.preferWebResolveBySource['src-zt-1'], true);
-  assert.deepEqual(migrated.config.services[0].envProfileIds, ['env-biz']);
-});
-
-// ============================================================================
 // 6. End-to-End Local MCP Server + agent-one-mcp.mjs stdio Bridge & Approval Token Lifecycle
 // ============================================================================
 function spawnMcpBridge(env, framing = 'ndjson') {
@@ -1225,7 +1073,7 @@ test('Review regressions: shared-library token kind match, decision resume, work
   // 7.3 Real Git Worktree + committed branch: analyzeWorkspaceImpact detects changes via repoPathOverrides + fallbackBaseRef
   const wtRoot = makeTempDir('wt-impact');
   const mainRepo = path.join(wtRoot, 'main-repo');
-  const wtBranchDir = path.join(wtRoot, '.agenti-worktrees', 'main-repo-fix-1088');
+  const wtBranchDir = path.join(wtRoot, '.agent-one-worktrees', 'main-repo-fix-1088');
   const runGit = (args, cwd) =>
     new Promise((resolve, reject) => {
       const child = spawn('git', args, { cwd, windowsHide: true });
@@ -2143,7 +1991,7 @@ test('integrateWorktreeToTargetBranch merges cleanly even with dirty primary rep
   const root = makeTempDir('wt-integrate');
   const remoteDir = path.join(root, 'remote.git');
   const repoDir = path.join(root, 'app-repo');
-  const wtDir = path.join(root, '.agenti-worktrees', 'app-repo-fix-issue-99');
+  const wtDir = path.join(root, '.agent-one-worktrees', 'app-repo-fix-issue-99');
 
   try {
     fs.mkdirSync(remoteDir, { recursive: true });
@@ -2186,7 +2034,7 @@ test('integrateWorktreeToTargetBranch merges cleanly even with dirty primary rep
     assert.ok(remoteFiles.includes('fix.txt'));
 
     // Conflict scenario on second worktree
-    const wtConflict = path.join(root, '.agenti-worktrees', 'app-repo-fix-conflict');
+    const wtConflict = path.join(root, '.agent-one-worktrees', 'app-repo-fix-conflict');
     execFileSync('git', ['-C', repoDir, 'worktree', 'add', '-B', 'fix/conflict', wtConflict, 'HEAD~0']);
     // Advance origin/develop via wtDir editing app.txt
     fs.writeFileSync(path.join(wtDir, 'app.txt'), 'develop-side\n', 'utf8');

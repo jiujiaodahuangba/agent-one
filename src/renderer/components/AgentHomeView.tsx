@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   Brain,
   Check,
-  Download,
   FolderSearch,
   GitFork,
   Inbox,
@@ -263,25 +262,6 @@ export function AgentHomeView({
           text: `已自动发现 ${res.discoveredCount} 个项目服务（新增 ${res.addedCount} 个）：${res.serviceNames.slice(0, 6).join('、') || dir}`,
         });
       }
-    } finally {
-      setBusyAction('');
-    }
-  };
-
-  const handleImportLegacy = async () => {
-    setBusyAction('import');
-    setNotice(null);
-    try {
-      const res = await window.agenti.importLegacyConfigs();
-      if (!res.ok || !res.summary) {
-        setNotice({ tone: 'warn', text: res.error || '未检测到旧版 BugPilot / Deploy 配置' });
-        return;
-      }
-      const s = res.summary;
-      setNotice({
-        tone: 'success',
-        text: `已自动导入：来源 ${s.importedSources} · 服务器 ${s.importedServers} · 服务 ${s.importedServices} · 环境 ${s.importedEnvironments}`,
-      });
     } finally {
       setBusyAction('');
     }
@@ -670,21 +650,11 @@ export function AgentHomeView({
                 <div>
                   <h3 className="card-title">30 秒让 Agent One 认识你的项目（无需手填复杂表单）</h3>
                   <p className="card-desc">
-                    只需要给目录或一键导入旧配置，服务清单、依赖关系和构建命令都会由 Agent 自动识别
+                    只需给目录或连接平台凭据，服务清单、依赖关系和构建命令都会由 Agent 自动识别
                   </p>
                 </div>
               </div>
-              <div className="grid-3">
-                <button
-                  type="button"
-                  className="onboarding-tile"
-                  disabled={busyAction === 'import'}
-                  onClick={() => void handleImportLegacy()}
-                >
-                  <Download size={18} style={{ color: 'var(--accent-text)' }} />
-                  <strong>一键导入旧配置</strong>
-                  <span>自动合并本机 BugPilot + Deploy 账号与服务</span>
-                </button>
+              <div className="grid-2">
                 <button
                   type="button"
                   className="onboarding-tile"

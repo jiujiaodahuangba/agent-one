@@ -689,7 +689,7 @@ export async function prepareGitWorktree(
     return repoPath;
   }
   const safeName = branchName.replace(/[^a-zA-Z0-9._-]/g, '-');
-  const wtRoot = path.join(path.dirname(repoPath), '.agenti-worktrees');
+  const wtRoot = path.join(path.dirname(repoPath), '.agent-one-worktrees');
   fs.mkdirSync(wtRoot, { recursive: true });
   const wtDir = path.join(wtRoot, `${path.basename(repoPath)}-${safeName}`);
 

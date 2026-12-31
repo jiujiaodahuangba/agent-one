@@ -740,7 +740,7 @@ export async function integrateWorktreeToTargetBranch(
     };
   }
 
-  const wtRoot = path.join(path.dirname(repoPath), '.agenti-worktrees');
+  const wtRoot = path.join(path.dirname(repoPath), '.agent-one-worktrees');
   fs.mkdirSync(wtRoot, { recursive: true });
   const tempIntegrateDir = path.join(
     wtRoot,

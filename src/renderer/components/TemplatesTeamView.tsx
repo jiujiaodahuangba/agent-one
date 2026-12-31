@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookTemplate, Plus, RefreshCw, Save, Trash2, Users } from 'lucide-react';
 import type {
   AgentiSnapshot,

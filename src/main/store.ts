@@ -9,7 +9,6 @@ import {
   FULL_AUTO_MCP_TEMPLATE,
 } from '../shared/promptDefaults';
 import type {
-  AgentConfig,
   AppConfig,
   ApprovalRecord,
   ConfigTransferSummary,
@@ -18,7 +17,6 @@ import type {
   IssueSourceConfig,
   IssueTimelineEvent,
   IssueUserOption,
-  LegacyMigrationSummary,
   LogEntry,
   MemoryEntry,
   MemoryScope,
@@ -31,7 +29,6 @@ import type {
   TaskDeploymentRecord,
   WorkflowPreferences,
 } from '../shared/types';
-import { discoverLegacyConfigFiles, migrateLegacyConfigs } from './legacyMigrator';
 import { appendRuleToAgentMemory, isDuplicateMemoryRule } from './memoryExtractor';
 
 const ENC_PREFIX = 'enc:v1:';
@@ -580,52 +577,6 @@ export class AppStore {
       `已导入配置：来源 ${summary.sources} · 服务 ${summary.services} · 服务器 ${summary.servers} · 路由 ${summary.rules} · 执行器 ${summary.agents}`,
     );
     return { ok: true, config: saved, summary };
-  }
-
-  importFromLegacyApps(): { ok: boolean; summary?: LegacyMigrationSummary; error?: string } {
-    const files = discoverLegacyConfigFiles();
-    if (!files.bugpilotPath && !files.deployPath) {
-      return { ok: false, error: '未在当前用户目录发现已有的 BugPilot 或 Deploy 配置文件' };
-    }
-    let bpRaw: any;
-    let dpRaw: any;
-    if (files.bugpilotPath) {
-      bpRaw = JSON.parse(fs.readFileSync(files.bugpilotPath, 'utf8'));
-    }
-    if (files.deployPath) {
-      dpRaw = JSON.parse(fs.readFileSync(files.deployPath, 'utf8'));
-    }
-
-    const migrated = migrateLegacyConfigs({
-      currentConfig: this.data.config,
-      currentWorkflowPrefs: this.data.workflowPrefs,
-      bugpilotRaw: bpRaw,
-      deployRaw: dpRaw,
-      decryptSecret: (val, fmt) => {
-        if (!val || !canUseSafeStorage()) return '';
-        try {
-          if (fmt === 'bugpilot' && val.startsWith(ENC_PREFIX)) {
-            return safeStorage.decryptString(Buffer.from(val.slice(ENC_PREFIX.length), 'base64'));
-          }
-          if (fmt === 'deploy') {
-            return safeStorage.decryptString(Buffer.from(val, 'base64'));
-          }
-          return val;
-        } catch {
-          return '';
-        }
-      },
-    });
-
-    this.data.config = migrated.config;
-    this.data.workflowPrefs = migrated.workflowPrefs;
-    this.persist();
-    this.addLog(
-      'success',
-      'system',
-      `已完成旧配置迁移：来源 ${migrated.summary.importedSources}、服务器 ${migrated.summary.importedServers}、服务 ${migrated.summary.importedServices}、路由 ${migrated.summary.importedRules}、分工 ${migrated.summary.importedRoleEntries}`,
-    );
-    return { ok: true, summary: migrated.summary };
   }
 
   // ---- Issues & Parking ----

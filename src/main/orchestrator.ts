@@ -8,7 +8,7 @@ import {
 } from '../shared/approvalOptions';
 import { searchSimilarHistoricalCases } from '../shared/caseSearch';
 import { isIssueOpen } from '../shared/issueFilters';
-import { resolveEffectiveGates, shouldAutoTriggerRule } from '../shared/policy';
+import { resolveEffectiveGates } from '../shared/policy';
 import { resolveEffectivePromptTemplate } from '../shared/promptDefaults';
 import { matchRoleAssignee } from '../shared/workflowRoles';
 import type {
@@ -2290,19 +2290,6 @@ export class AgentiOrchestrator {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-  }
-
-  async sendTaskMessage(taskId: string, message: string): Promise<{ ok: boolean; error?: string }> {
-    const task = this.store.getTask(taskId);
-    if (!task) return { ok: false, error: `未找到任务线程: ${taskId}` };
-    return this.continueTaskWithAgent({
-      taskId,
-      agentId: task.agentId,
-      mode: task.mode,
-      model: task.model,
-      reasoningEffort: task.reasoningEffort,
-      message,
-    });
   }
 
   async continueTaskWithAgent(params: {

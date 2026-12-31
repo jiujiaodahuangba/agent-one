@@ -21,7 +21,6 @@ import type {
   McpClientRegistrationStatus,
   ResolvedTheme,
   ServerConnectionConfig,
-  ToastPayload,
 } from '../shared/types';
 import { checkAllAgentsHealth } from './agent-runtime/health';
 import {
@@ -176,7 +175,7 @@ function isAllowedOpenPath(targetPath: string): boolean {
     const clean = (rawRoot || '').trim();
     if (!clean) continue;
     if (isPathInsideRoot(resolved, clean)) return true;
-    const wtRoot = path.join(path.dirname(path.resolve(clean)), '.agenti-worktrees');
+    const wtRoot = path.join(path.dirname(path.resolve(clean)), '.agent-one-worktrees');
     if (isPathInsideRoot(resolved, wtRoot)) return true;
   }
   return false;
@@ -425,12 +424,6 @@ function registerIpcHandlers(): void {
       return { ok: false, error: (err as Error).message || '导入配置失败（请确认 JSON 文件有效）' };
     }
   });
-  ipcMain.handle('agenti:importLegacyConfigs', () => {
-    if (!store) return { ok: false, error: 'Store unavailable' };
-    const res = store.importFromLegacyApps();
-    orchestrator?.emitState();
-    return res;
-  });
 
   // Sources & Issues
   ipcMain.handle('agenti:testSource', (_e, source: IssueSourceConfig) =>
@@ -504,9 +497,6 @@ function registerIpcHandlers(): void {
   ipcMain.handle('agenti:startChatTask', (_e, params) => orchestrator!.startChatTask(params));
   ipcMain.handle('agenti:scanWorkspace', (_e, rootDir: string) => orchestrator!.scanWorkspace(rootDir));
   ipcMain.handle('agenti:refreshTask', (_e, taskId: string) => orchestrator!.refreshTask(taskId));
-  ipcMain.handle('agenti:sendTaskMessage', (_e, taskId: string, message: string) =>
-    orchestrator!.sendTaskMessage(taskId, message),
-  );
   ipcMain.handle('agenti:continueTaskWithAgent', (_e, params) =>
     orchestrator!.continueTaskWithAgent(params),
   );
@@ -713,10 +703,6 @@ function registerIpcHandlers(): void {
     assertTrustedSender(e);
     return orchestrator!.runDeployPlan(params || {});
   });
-  ipcMain.handle('agenti:searchSimilarCases', (_e, params) => ({
-    ok: true,
-    hits: orchestrator!.searchSimilarCases(params),
-  }));
 
   // OS Helpers & Logs
   ipcMain.handle('agenti:openPath', async (e, targetPath: string) => {
@@ -744,51 +730,6 @@ function registerIpcHandlers(): void {
   ipcMain.handle('agenti:clearLogs', () => {
     store!.clearLogs();
     orchestrator?.emitState();
-  });
-  ipcMain.handle('agenti:testToast', (_e, kind: ToastPayload['kind'] = 'approval') => {
-    const cfg = store!.getConfig();
-    const theme = resolveTheme(cfg.app.theme);
-    if (kind === 'approval') {
-      toastManager.show({
-        id: `test-${Date.now()}`,
-        kind: 'approval',
-        title: '人工审批提醒（示例）',
-        subtitle: '检测到多服务发布计划，等待确认后继续',
-        durationSeconds: cfg.toast.durationSeconds,
-        playSound: cfg.toast.playSound,
-        theme,
-        events: [],
-        approvalEvent: {
-          approvalId: 'apr-demo',
-          taskId: '',
-          kind: 'multi-service-deploy',
-          title: '确认按拓扑顺序发布 2 个服务',
-          reason: '改动涉及公共基座与下游业务服务，触发多服务审批门禁。',
-          services: ['biz-service', 'admin-web'],
-        },
-      });
-    } else {
-      toastManager.show({
-        id: `test-${Date.now()}`,
-        kind: 'task',
-        title: 'AI 交付任务已完成（示例）',
-        subtitle: 'Codex · 已完成修复、发版校验与流转',
-        durationSeconds: cfg.toast.durationSeconds,
-        playSound: cfg.toast.playSound,
-        theme,
-        events: [],
-        taskEvent: {
-          taskId: '',
-          issueKey: 'demo:1001',
-          externalId: '1001',
-          sourceName: 'Agenti Demo',
-          issueTitle: '示例缺陷闭环提醒',
-          agentName: 'Codex',
-          status: 'completed',
-          summary: '已通过全部验证并完成测试环境发布。',
-        },
-      });
-    }
   });
 
   // Toast Window Bridge

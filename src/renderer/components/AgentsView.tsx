@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Bot, CheckCircle2, FolderOpen, Plus, RefreshCw, RotateCcw, Save, Trash2, XCircle } from 'lucide-react';
 import { createDefaultAgents } from '../../shared/agentDefaults';
 import type {

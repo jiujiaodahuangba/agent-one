@@ -31,7 +31,7 @@ const IGNORED_DIRS = new Set([
   '.git',
   '.idea',
   '.vscode',
-  '.agenti-worktrees',
+  '.agent-one-worktrees',
   'target',
   'dist',
   'build',

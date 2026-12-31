@@ -1003,18 +1003,6 @@ export interface ConfigTransferSummary {
   includeSecrets: boolean;
 }
 
-export interface LegacyMigrationSummary {
-  importedSources: number;
-  importedAgents: number;
-  importedEnvironments: number;
-  importedTemplates: number;
-  importedRoleEntries: number;
-  importedServers: number;
-  importedServices: number;
-  importedRules: number;
-  warnings: string[];
-}
-
 export interface LogEntry {
   id: string;
   time: string;
@@ -1381,7 +1369,6 @@ export interface AgentiApi {
     config?: AppConfig;
     error?: string;
   }>;
-  importLegacyConfigs: () => Promise<{ ok: boolean; summary?: LegacyMigrationSummary; error?: string }>;
   testSource: (source: IssueSourceConfig) => Promise<{ ok: boolean; message: string; count?: number }>;
   getSourceUsers: (params: {
     sourceId: string;
@@ -1442,7 +1429,6 @@ export interface AgentiApi {
   }) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
   scanWorkspace: (rootDir: string) => Promise<WorkspaceScanSummary>;
   refreshTask: (taskId: string) => Promise<{ ok: boolean; task?: DeliveryTask; error?: string }>;
-  sendTaskMessage: (taskId: string, message: string) => Promise<{ ok: boolean; error?: string }>;
   continueTaskWithAgent: (params: {
     taskId: string;
     agentId: string;
@@ -1553,16 +1539,10 @@ export interface AgentiApi {
     serviceIds?: string[];
     skipHealthCheck?: boolean;
   }) => Promise<DeployPlanRunResult>;
-  searchSimilarCases: (params: {
-    query: string;
-    service?: string;
-    limit?: number;
-  }) => Promise<{ ok: boolean; hits: CaseSearchHit[] }>;
   openPath: (targetPath: string) => Promise<void>;
   openExternal: (url: string) => Promise<void>;
   selectFolder: () => Promise<string | null>;
   selectFile: () => Promise<string | null>;
-  testToast: (kind?: ToastPayload['kind']) => Promise<void>;
   clearLogs: () => Promise<void>;
   onStateUpdated: (cb: (snapshot: AgentiSnapshot) => void) => () => void;
   onDeployLog: (cb: (payload: DeployStreamLogPayload) => void) => () => void;

@@ -45,11 +45,11 @@ flowchart TB
 ## 1. 模块一：Worktree 合入基线与生命周期闭环
 
 ### 1.1 痛点与现存断链
-- 当前默认模式为 `worktree-fix`（在 `.agenti-worktrees/` 创建 `fix/issue-<id>` 分支），同时 [policy.ts](file:///D:/vibeCode/agent-one/src/shared/policy.ts#L20) 默认 `blockUnmergedWorktreeDeploy: true`，且 [mcpServer.ts](file:///D:/vibeCode/agent-one/src/main/mcp/mcpServer.ts#L1194) 硬编码 `const isWorktreeBranch = task?.mode === 'worktree-fix'`。
+- 当前默认模式为 `worktree-fix`（在 `.agent-one-worktrees/` 创建 `fix/issue-<id>` 分支），同时 [policy.ts](file:///D:/vibeCode/agent-one/src/shared/policy.ts#L20) 默认 `blockUnmergedWorktreeDeploy: true`，且 [mcpServer.ts](file:///D:/vibeCode/agent-one/src/main/mcp/mcpServer.ts#L1194) 硬编码 `const isWorktreeBranch = task?.mode === 'worktree-fix'`。
 - MCP 工具链缺少**将 Worktree 修复分支合入测试基线分支（如 `develop` / `test`）或创建 PR/MR** 的能力，导致：
   1. `workspace_commit_push` 仅推送了临时分支 `fix/issue-<id>`，测试主干分支未包含该修复；
   2. 即便人工强行批准从 Worktree 发版，下次他人从 `develop` 发版会直接覆盖冲掉本次修复；
-  3. 任务完结后 `.agenti-worktrees/` 目录长期残留占盘。
+  3. 任务完结后 `.agent-one-worktrees/` 目录长期残留占盘。
 
 ### 1.2 数据模型扩展（[types.ts](file:///D:/vibeCode/agent-one/src/shared/types.ts)）
 ```ts
@@ -91,7 +91,7 @@ export interface DispatchSettings {
   2. **保护开发者主仓库工作区（关键设计）**：
      - 检查主仓库 `task.repoPath` 当前所在分支与脏状态；
      - **绝不在存在脏文件的主仓库目录直接执行 `git checkout` 或 `git merge`**；
-     - 采用临时隔离集成目录 `.agenti-worktrees/_integrate-<taskId>`（基于 `git fetch origin <targetBranch>` 后的最新 `origin/<targetBranch>` 检出），执行 `git merge --no-edit <task.branchName>`：
+     - 采用临时隔离集成目录 `.agent-one-worktrees/_integrate-<taskId>`（基于 `git fetch origin <targetBranch>` 后的最新 `origin/<targetBranch>` 检出），执行 `git merge --no-edit <task.branchName>`：
        - **若存在合并冲突**：立即 `git merge --abort` 并清理临时集成目录，返回结构化错误 `{ ok: false, code: 'MERGE_CONFLICT', conflictFiles: [...], suggestion: '请在当前 Worktree 执行 git fetch && git rebase origin/<targetBranch> 解决冲突后重试' }`；
        - **若合并成功**：当 `push !== false` 时执行 `git push origin HEAD:refs/heads/<targetBranch>`（仅允许快进推送，严禁 `--force`）；若主仓库当前正好停在 `targetBranch` 且工作区完全干净，顺带对其执行 `git merge --ff-only origin/<targetBranch>` 保持本地同步。
   3. **状态联动**：

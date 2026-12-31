@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -251,7 +251,6 @@ export function ThreadView({
     () => config.agents.find((a) => a.id === composerAgentId) || null,
     [config.agents, composerAgentId],
   );
-  const selectedAgentHealth = agentHealthMap[composerAgentId];
 
   const handleSend = async (startFresh = false) => {
     const msg = inputText.trim();

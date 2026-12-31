@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Bot, CheckCircle2, ExternalLink, Loader2, Send, UserPlus } from 'lucide-react';
 import type {
   IssueHandoffAction,
