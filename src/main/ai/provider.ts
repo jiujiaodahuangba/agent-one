@@ -36,11 +36,16 @@ export interface LlmTextCallOptions {
   temperature?: number;
   feature?: LlmUsageFeature;
   onUsage?: LlmUsageRecorder;
+  /** When true (e.g., connectivity probe), accept non-empty reasoningText as valid response */
+  allowReasoningOnly?: boolean;
 }
 
 export interface LlmTextCallResult {
   ok: boolean;
   text: string;
+  reasoningText?: string;
+  finishReason?: string;
+  usedThinkingRetry?: boolean;
   latencyMs: number;
   usage?: LlmTokenUsage;
   error?: string;
@@ -66,7 +71,7 @@ export interface LlmStructuredCallResult<T> {
   error?: string;
 }
 
-const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_TIMEOUT_MS = 25_000;
 
 export function createEmptyLlmUsageStats(): LlmUsageStats {
   return {
@@ -345,7 +350,8 @@ function createTimeoutController(timeoutMs: number): {
 }
 
 /**
- * Execute a plain-text LLM call via Vercel AI SDK with unified timeout, usage tracking, and key redaction.
+ * Execute a plain-text LLM call via Vercel AI SDK with unified timeout, usage tracking,
+ * thinking-model truncation retry, and API key redaction.
  */
 export async function generateLlmText(
   cfg: LlmHelperConfig,
@@ -353,6 +359,7 @@ export async function generateLlmText(
 ): Promise<LlmTextCallResult> {
   const startedAt = Date.now();
   const timeoutMs = Math.max(2_000, Math.min(60_000, Number(cfg.timeoutMs) || DEFAULT_TIMEOUT_MS));
+  const initialMaxTokens = options.maxOutputTokens ?? 1024;
 
   let model: LanguageModel;
   try {
@@ -366,33 +373,90 @@ export async function generateLlmText(
     };
   }
 
-  const { signal, cleanup } = createTimeoutController(timeoutMs);
-  try {
-    const result = await generateText({
-      model,
-      ...(options.system ? { system: options.system } : {}),
-      prompt: options.prompt,
-      maxOutputTokens: options.maxOutputTokens ?? 512,
-      temperature: options.temperature ?? 0.2,
-      maxRetries: 0,
-      abortSignal: signal,
-    });
-    const text = (result.text || '').trim();
-    const latencyMs = Date.now() - startedAt;
-    const usage = normalizeSdkUsage(result.usage);
-    if (!text) {
-      return { ok: false, text: '', latencyMs, usage, error: '模型返回为空' };
+  const runOnce = async (maxTokens: number) => {
+    const { signal, cleanup } = createTimeoutController(timeoutMs);
+    try {
+      const result = await generateText({
+        model,
+        ...(options.system ? { system: options.system } : {}),
+        prompt: options.prompt,
+        maxOutputTokens: maxTokens,
+        ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+        maxRetries: 0,
+        abortSignal: signal,
+      });
+      return {
+        text: (result.text || '').trim(),
+        reasoningText: (result.reasoningText || '').trim(),
+        finishReason: result.finishReason,
+        usage: normalizeSdkUsage(result.usage),
+      };
+    } finally {
+      cleanup();
     }
+  };
+
+  try {
+    let first = await runOnce(initialMaxTokens);
+    let totalUsage = first.usage;
+    let usedThinkingRetry = false;
+
+    // Thinking/reasoning models (e.g. qwen4-max, qwen3-max, deepseek-reasoner, gemini-2.5)
+    // may spend small maxOutputTokens entirely in reasoning_content before emitting final text.
+    if (!first.text && first.reasoningText && first.finishReason === 'length' && initialMaxTokens < 2048) {
+      usedThinkingRetry = true;
+      const expandedMaxTokens = Math.min(4096, Math.max(2048, initialMaxTokens * 4));
+      const second = await runOnce(expandedMaxTokens);
+      totalUsage = mergeUsage(totalUsage, second.usage);
+      first = {
+        text: second.text,
+        reasoningText: second.reasoningText || first.reasoningText,
+        finishReason: second.finishReason,
+        usage: totalUsage,
+      };
+    }
+
+    const latencyMs = Date.now() - startedAt;
+    const effectiveText =
+      first.text || (options.allowReasoningOnly && first.reasoningText ? first.reasoningText : '');
+
+    if (!effectiveText) {
+      const reasonDetail =
+        first.reasoningText && first.finishReason === 'length'
+          ? '模型思考过程耗尽输出上限（未产出正文），建议改用响应更快的非思考模型（如 qwen-plus / deepseek-chat）'
+          : first.finishReason === 'content-filter'
+            ? '模型响应被内容安全策略拦截'
+            : `模型返回为空（finishReason: ${first.finishReason || 'unknown'}）`;
+      return {
+        ok: false,
+        text: '',
+        ...(first.reasoningText ? { reasoningText: first.reasoningText } : {}),
+        finishReason: first.finishReason,
+        usedThinkingRetry,
+        latencyMs,
+        usage: totalUsage,
+        error: reasonDetail,
+      };
+    }
+
     if (options.onUsage && options.feature) {
       options.onUsage({
         feature: options.feature,
         model: cfg.model.trim(),
         protocol: cfg.protocol,
-        usage: usage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        usage: totalUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
         latencyMs,
       });
     }
-    return { ok: true, text, latencyMs, usage };
+    return {
+      ok: true,
+      text: effectiveText,
+      ...(first.reasoningText ? { reasoningText: first.reasoningText } : {}),
+      finishReason: first.finishReason,
+      usedThinkingRetry,
+      latencyMs,
+      usage: totalUsage,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -400,8 +464,6 @@ export async function generateLlmText(
       latencyMs: Date.now() - startedAt,
       error: formatSdkError(err, cfg.apiKey, timeoutMs),
     };
-  } finally {
-    cleanup();
   }
 }
 
@@ -436,7 +498,7 @@ export async function generateStructuredObject<T extends z.ZodTypeAny>(
       system: options.system,
       prompt: options.prompt,
       output: Output.object({ schema: options.schema }),
-      maxOutputTokens: options.maxOutputTokens ?? 400,
+      maxOutputTokens: options.maxOutputTokens ?? 1024,
       temperature: options.temperature ?? 0.1,
       maxRetries: 0,
       abortSignal: primaryTimeout.signal,
@@ -484,7 +546,7 @@ export async function generateStructuredObject<T extends z.ZodTypeAny>(
       model,
       system: fallbackSystem,
       prompt: options.prompt,
-      maxOutputTokens: options.maxOutputTokens ?? 400,
+      maxOutputTokens: Math.min(4096, Math.max(1536, (options.maxOutputTokens ?? 1024) * 2)),
       temperature: options.temperature ?? 0.1,
       maxRetries: 0,
       abortSignal: fallbackTimeout.signal,

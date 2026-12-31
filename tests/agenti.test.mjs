@@ -75,6 +75,7 @@ const {
   createEmptyLlmUsageStats,
   accumulateLlmUsage,
   requestLlmChat,
+  testLlmConnection,
   enhanceTriageWithLlm,
   summarizeErrorLogWithLlm,
   extractMemoryWithLlm,
@@ -2576,6 +2577,54 @@ test('llmHelper (Vercel AI SDK + Zod) normalizes endpoints, supports OpenAI/Anth
         return;
       }
 
+      if (serverMode === 'thinking-truncated') {
+        const reqMax = Number(body.max_tokens || body.max_completion_tokens || 0);
+        if (reqMax < 1000) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'chatcmpl_think_1',
+              object: 'chat.completion',
+              model: 'qwen4-max',
+              choices: [
+                {
+                  index: 0,
+                  message: {
+                    role: 'assistant',
+                    content: '',
+                    reasoning_content: '用户让我只回复 OK，先思考一下...',
+                  },
+                  finish_reason: 'length',
+                },
+              ],
+              usage: { prompt_tokens: 18, completion_tokens: 256, total_tokens: 274 },
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl_think_2',
+            object: 'chat.completion',
+            model: 'qwen4-max',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: 'OK',
+                  reasoning_content: '直接回复 OK',
+                },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 18, completion_tokens: 12, total_tokens: 30 },
+          }),
+        );
+        return;
+      }
+
       let content = 'OK';
       if (serverMode === 'openai-triage-downgrade') {
         content = JSON.stringify({
@@ -2796,7 +2845,16 @@ test('llmHelper (Vercel AI SDK + Zod) normalizes endpoints, supports OpenAI/Anth
     assert.equal(usageStats.lastModel, 'gemini-2.5-flash');
     assert.equal(usageStats.lastProtocol, 'google');
 
-    // 9. Graceful fallback on unreachable server
+    // 9. Thinking/reasoning model (e.g. qwen4-max) returning reasoning_content + empty content on low max_tokens auto-retries and succeeds
+    serverMode = 'thinking-truncated';
+    const thinkProbe = await testLlmConnection({ ...baseLlm, model: 'qwen4-max' }, trackUsage);
+    assert.equal(thinkProbe.ok, true);
+    assert.match(thinkProbe.message, /qwen4-max/);
+    assert.match(thinkProbe.message, /思考模型/);
+    assert.equal(usageStats.byFeature.test.calls, 1);
+    assert.equal(usageStats.byFeature.test.totalTokens, 274 + 30);
+
+    // 10. Graceful fallback on unreachable server
     const fallbackLog = await summarizeErrorLogWithLlm(
       'pay-service',
       'ERROR timeout on downstream service call',

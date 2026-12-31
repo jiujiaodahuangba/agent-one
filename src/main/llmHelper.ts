@@ -68,7 +68,7 @@ export interface LlmMemoryCandidate {
   reason: string;
 }
 
-const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_TIMEOUT_MS = 25_000;
 
 export const TriageLlmOutputSchema = z.object({
   matchedServiceId: z.string().nullable().optional().catch(''),
@@ -177,15 +177,15 @@ export async function testLlmConnection(
   const probeCfg: LlmHelperConfig = {
     ...cfg,
     enabled: true,
-    timeoutMs: Math.min(clampTimeout(cfg.timeoutMs), 20_000),
+    timeoutMs: Math.min(Math.max(clampTimeout(cfg.timeoutMs), 25_000), 30_000),
   };
-  const res = await requestLlmChat(probeCfg, {
-    system: '你是连通性探测助手。',
-    user: '请仅回复 OK',
-    maxTokens: 16,
-    temperature: 0,
+  const res = await generateLlmText(probeCfg, {
+    system: '你是连通性探测助手，直接输出 OK，不要做多余推理。',
+    prompt: '请仅回复 OK',
+    maxOutputTokens: 256,
     feature: 'test',
     onUsage,
+    allowReasoningOnly: true,
   });
   if (!res.ok) {
     return {
@@ -199,9 +199,10 @@ export async function testLlmConnection(
     res.usage?.totalTokens && res.usage.totalTokens > 0
       ? ` · ${res.usage.totalTokens} tokens`
       : '';
+  const thinkingHint = res.reasoningText ? '（思考模型）' : '';
   return {
     ok: true,
-    message: `连接成功 · ${probeCfg.model} · ${res.latencyMs}ms${tokenHint}`,
+    message: `连接成功 · ${probeCfg.model} · ${res.latencyMs}ms${tokenHint}${thinkingHint}`,
     latencyMs: res.latencyMs,
     model: probeCfg.model,
   };
@@ -269,7 +270,7 @@ export async function enhanceTriageWithLlm(
           reason: baseDecision.reason,
         },
       }),
-      maxOutputTokens: 256,
+      maxOutputTokens: 1024,
       temperature: 0.1,
       feature: 'triage',
       onUsage,
@@ -351,7 +352,7 @@ export async function summarizeErrorLogWithLlm(
       system:
         '你是后端运维日志分析助手。请根据服务异常日志尾输出不超过 3 行的简短中文摘要：第 1 行点出最可能的直接根因，后续行给出关键报错/建议排查点。严禁编造日志里没有的信息。',
       prompt: `服务：${serviceName}\n日志尾部：\n${snippet}`,
-      maxOutputTokens: 240,
+      maxOutputTokens: 1024,
       temperature: 0.1,
       feature: 'log_summary',
       onUsage,
@@ -388,7 +389,7 @@ export async function extractMemoryWithLlm(
         '严格输出 JSON：{"rules":[{"rule":"简短可执行中文规则","category":"routing|deploy|code|workflow|general","reason":"提炼依据"}]}，最多 2 条。',
       ].join('\n'),
       prompt: `来源：${source === 'approval_note' ? '人工审批意见' : '用户对话纠正'}\n内容：${clean}`,
-      maxOutputTokens: 260,
+      maxOutputTokens: 1024,
       temperature: 0.1,
       feature: 'memory',
       onUsage,
@@ -462,7 +463,7 @@ export async function polishHandoffNoteWithLlm(
         解决方式: params.resolution || '',
         用户草稿: (params.draftComment || '').slice(0, 600),
       }),
-      maxOutputTokens: 320,
+      maxOutputTokens: 1024,
       temperature: 0.2,
       feature: 'note_polish',
       onUsage,

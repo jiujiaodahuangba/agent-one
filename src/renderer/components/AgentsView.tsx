@@ -36,7 +36,7 @@ const DEFAULT_LLM_CONFIG: LlmHelperConfig = {
   enableForLogSummary: true,
   enableForMemoryExtract: true,
   enableForNotePolish: true,
-  timeoutMs: 15_000,
+  timeoutMs: 25_000,
 };
 
 const LLM_PRESETS: ReadonlyArray<{
@@ -328,6 +328,7 @@ export function AgentsView({
 
           {llmTestResult && (
             <NoticeBanner
+              inline
               tone={llmTestResult.ok ? 'success' : 'error'}
               text={llmTestResult.text}
               onDismiss={() => setLlmTestResult(null)}
