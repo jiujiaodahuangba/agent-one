@@ -190,8 +190,9 @@ export function killProcessTree(child: ReturnType<typeof spawn>): Promise<void> 
         return;
       }
       attempts += 1;
-      const t = setTimeout(poll, 25);
-      t.unref?.();
+      // Do NOT unref this bounded polling timer: once the child exits and spawnCommand
+      // clears its timeout timer, unref() lets the event loop exit before resolve() fires.
+      setTimeout(poll, 25);
     };
     poll();
   });
