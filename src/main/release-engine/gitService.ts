@@ -326,11 +326,74 @@ export async function commitAndPushSelectedFiles(
     env: getGitEnv(),
     signal: params.signal,
   });
-  const commitHash = hashRes.stdout.trim() || 'HEAD';
+  let commitHash = hashRes.stdout.trim() || 'HEAD';
 
   let pushed = false;
+  let pulledRemoteCommits = 0;
   if (params.push !== false) {
     const remote = (params.remote || 'origin').trim();
+    if (summary.hasUpstream) {
+      const upRes = await runLocalCommand({
+        command: 'git',
+        args: ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+        cwd: repoPath,
+        env: getGitEnv(),
+        signal: params.signal,
+      });
+      const upstreamRef = upRes.code === 0 ? upRes.stdout.trim() : `${remote}/${branch}`;
+      const fetchRemote = upstreamRef.includes('/') ? upstreamRef.split('/')[0] : remote;
+
+      const fetchRes = await runLocalCommand({
+        command: 'git',
+        args: ['fetch', '--no-tags', fetchRemote],
+        cwd: repoPath,
+        env: getGitEnv(),
+        signal: params.signal,
+      });
+      if (fetchRes.code !== 0) {
+        throw new Error(
+          `本地提交 ${commitHash} 已成功，但推送前拉取远端 ${fetchRemote} 失败: ${fetchRes.stderr.trim() || fetchRes.stdout.trim()}`,
+        );
+      }
+
+      const behindRes = await runLocalCommand({
+        command: 'git',
+        args: ['rev-list', '--count', `HEAD..${upstreamRef}`],
+        cwd: repoPath,
+        env: getGitEnv(),
+        signal: params.signal,
+      });
+      pulledRemoteCommits = behindRes.code === 0 ? Number.parseInt(behindRes.stdout.trim(), 10) || 0 : 0;
+      if (pulledRemoteCommits > 0) {
+        const rebaseRes = await runLocalCommand({
+          command: 'git',
+          args: ['rebase', '--autostash', upstreamRef],
+          cwd: repoPath,
+          env: getGitEnv(),
+          signal: params.signal,
+        });
+        if (rebaseRes.code !== 0) {
+          await runLocalCommand({
+            command: 'git',
+            args: ['rebase', '--abort'],
+            cwd: repoPath,
+            env: getGitEnv(),
+          }).catch(() => undefined);
+          throw new Error(
+            `远端 ${upstreamRef} 有 ${pulledRemoteCommits} 个新提交，自动 rebase 发生冲突已安全中止（本地提交 ${commitHash} 已保留），请人工解决冲突后重试: ${rebaseRes.stderr.trim() || rebaseRes.stdout.trim()}`,
+          );
+        }
+        const reHashRes = await runLocalCommand({
+          command: 'git',
+          args: ['rev-parse', '--short', 'HEAD'],
+          cwd: repoPath,
+          env: getGitEnv(),
+          signal: params.signal,
+        });
+        commitHash = reHashRes.stdout.trim() || commitHash;
+      }
+    }
+
     const pushArgs = summary.hasUpstream ? ['push'] : ['push', '-u', remote, branch];
     const pushRes = await runLocalCommand({
       command: 'git',
@@ -354,7 +417,7 @@ export async function commitAndPushSelectedFiles(
     pushed,
     committedFiles: stagedFiles,
     summary: pushed
-      ? `已提交 ${commitHash}（${stagedFiles.length} 个文件）并推送到 ${branch}`
+      ? `已${pulledRemoteCommits > 0 ? `先拉取合并远端 ${pulledRemoteCommits} 个新提交，` : ''}提交 ${commitHash}（${stagedFiles.length} 个文件）并推送到 ${branch}`
       : `已在本地分支 ${branch} 提交 ${commitHash}（${stagedFiles.length} 个文件，未推送）`,
   };
 }

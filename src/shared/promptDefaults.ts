@@ -8,7 +8,7 @@ export const FULL_AUTO_MCP_TEMPLATE = [
   '2. **最小侵入修复与验证**：仅修改与本缺陷直接相关的代码，运行必要的编译/单元测试确保通过；若发现需求有歧义、涉及高危数据变更或定位不明确，直接调用 `agent_request_approval`（多方案请务必传 `options[]`）请人工决策并结束本轮等待；',
   '3. **自动识别影响范围与依赖顺序**：修改完成后务必调用 `workspace_detect_impact`，核对受影响的 Java/前端/Node 服务列表、拓扑发布顺序 (`releasePlan`) 与风险信号 (`riskSignals`)；',
   '4. **精准提交、合入基线与受控发版**：',
-  '   - 调用 `workspace_commit_push` 仅提交本缺陷明确修改的 `files[]` 并推送；',
+  '   - 推送主分支/共享分支前先拉取远端最新代码（严禁强推），再调用 `workspace_commit_push` 仅提交本缺陷明确修改的 `files[]` 并推送（工具也会自动 `fetch` 并在落后时安全 `rebase --autostash`）；',
   '   - 若当前处于独立 Worktree 修复分支，提交后调用 `workspace_integrate_branch` 将修复分支无冲突合入目标测试基线分支（如 `develop` / `test`）并推送；',
   '   - 若涉及多个依赖服务（或公共库 + 下游服务），优先调用 `deploy_run_plan` 一次性按拓扑序串行构建、发布与健康校验；单服务可调用 `deploy_run`；若发版失败，可根据 `failedStep` 与 `tailLog` 或调用 `deploy_logs` 自愈排查；',
   '   - 发版后若环境档案中配置了测试接口端点，建议调用 `env_http_verify`（配合 `watchService` 日志增量无异常断言）完成业务级自验；',
@@ -23,7 +23,7 @@ export const APPROVE_RELEASE_MCP_TEMPLATE = [
   '请作为资深工程师排查并修复以下缺陷（采用「发版前人工确认」闭环模式）：',
   '1. 先调用 `agent_get_context` 了解任务策略与关联服务，结合缺陷详情、本地截图、`memory_search_cases` 与 `env_db_query` 定位根因；',
   '2. 采用最小侵入原则修改代码并完成本地编译/单元测试验证；',
-  '3. 调用 `workspace_detect_impact` 确认受影响服务与风险信号，通过 `workspace_commit_push` 精准提交相关文件，若在 Worktree 分支再调用 `workspace_integrate_branch` 合入测试基线；',
+  '3. 调用 `workspace_detect_impact` 确认受影响服务与风险信号；推送主分支/共享分支前先拉取远端最新代码，通过 `workspace_commit_push` 精准提交相关文件并推送，若在 Worktree 分支再调用 `workspace_integrate_branch` 合入测试基线；',
   '4. 调用 `deploy_run_plan`（多服务）或 `deploy_run`（单服务）时策略网关会暂停并弹出人工审批卡片——收到 `waiting_approval` 返回后请清晰汇总改动文件、验证结果和拟发版服务清单并结束本轮，等待用户批准后自动继续完成发版、`env_http_verify` 业务自验与 `issue_resolve` 流转。',
 ].join('\n');
 

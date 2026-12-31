@@ -577,6 +577,29 @@ test('commitAndPushSelectedFiles commits only explicit files and rejects wildcar
     const status = await runGit(['status', '--porcelain'], workDir);
     assert.ok(status.includes('unrelated.txt'));
     assert.ok(!status.includes('fix.txt'));
+
+    // Simulate another developer pushing to origin/main before our next commit+push
+    const otherDir = path.join(root, 'other');
+    await runGit(['clone', '-b', 'main', bareDir, otherDir], root);
+    await runGit(['config', 'user.email', 'other@example.com'], otherDir);
+    await runGit(['config', 'user.name', 'Other Dev'], otherDir);
+    fs.writeFileSync(path.join(otherDir, 'other.txt'), 'from colleague\n');
+    await runGit(['add', 'other.txt'], otherDir);
+    await runGit(['commit', '-m', 'feat: colleague change'], otherDir);
+    await runGit(['push', 'origin', 'main'], otherDir);
+
+    // Local repo commits fix2.txt while behind origin/main -> must pull/rebase automatically before pushing
+    fs.writeFileSync(path.join(workDir, 'fix2.txt'), 'second fix\n');
+    const res2 = await commitAndPushSelectedFiles({
+      repoPath: workDir,
+      files: ['fix2.txt'],
+      message: 'fix: second issue after remote update',
+      push: true,
+    });
+    assert.equal(res2.pushed, true);
+    assert.match(res2.summary, /先拉取合并远端 1 个新提交/);
+    assert.equal(fs.existsSync(path.join(workDir, 'other.txt')), true);
+    assert.equal(fs.existsSync(path.join(workDir, 'unrelated.txt')), true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
