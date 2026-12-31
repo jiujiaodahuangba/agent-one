@@ -268,6 +268,22 @@ export class PolicyGateRuntime {
     return { ok: true, record: { ...rec } };
   }
 
+  dismiss(
+    approvalId: string,
+    userNote?: string,
+  ): { ok: boolean; record?: ApprovalRecord; error?: string } {
+    const rec = this.records.get(approvalId);
+    if (!rec) return { ok: false, error: `未找到审批记录: ${approvalId}` };
+    if (rec.status !== 'pending') {
+      return { ok: false, error: `审批记录当前状态为 ${rec.status}，无法忽略` };
+    }
+    rec.status = 'expired';
+    rec.decidedAt = new Date().toISOString();
+    rec.userNote = userNote?.trim() || '用户已忽略，未唤醒 AI';
+    this.onApprovalChanged?.({ ...rec });
+    return { ok: true, record: { ...rec } };
+  }
+
   /**
    * Expire all pending approvals belonging to a task (e.g., when remote issue is closed externally).
    */

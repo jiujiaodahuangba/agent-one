@@ -182,6 +182,14 @@ export function PolicyMcpView({
                         )}
                         <button
                           type="button"
+                          className="btn btn-sm btn-ghost"
+                          title="静默关闭此审批单，不唤醒 AI"
+                          onClick={() => void window.agenti.dismissApproval({ approvalId: apr.id })}
+                        >
+                          忽略
+                        </button>
+                        <button
+                          type="button"
                           className="btn btn-sm btn-danger"
                           onClick={() => void window.agenti.rejectRequest({ approvalId: apr.id })}
                         >

@@ -2710,6 +2710,48 @@ export class AgentiOrchestrator {
     return { ok: true };
   }
 
+  /**
+   * User silently dismisses a pending ApprovalRecord -> marks it expired without waking the AI.
+   */
+  dismissApproval(approvalId: string, userNote?: string): { ok: boolean; error?: string } {
+    const res = this.policyGate.dismiss(approvalId, userNote);
+    if (!res.ok || !res.record) {
+      return { ok: false, error: res.error || '忽略失败' };
+    }
+    this.store.addLog('info', 'approval', `人工已忽略审批 ${approvalId} (${res.record.title})，未唤醒 AI`);
+    const task = this.store.getTask(res.record.taskId);
+    if (task) {
+      if (task.issueKey && !task.issueKey.startsWith('chat:')) {
+        this.store.appendIssueEvent(task.issueKey, {
+          kind: 'approval_decision',
+          status: 'info',
+          title: `已忽略：${res.record.title}`,
+          summary: userNote?.trim() || '用户已忽略该待审项，未唤醒 AI',
+          taskId: task.id,
+          actor: '人工审批',
+        });
+      }
+      task.messages.push({
+        role: 'system',
+        text: `已忽略审批「${res.record.title}」${userNote?.trim() ? `（备注：${userNote.trim()}）` : ''}，未唤醒 AI。如需继续，可在下方直接发送指令。`,
+        createdAt: new Date().toISOString(),
+      });
+      const stillPending = this.policyGate
+        .listApprovals()
+        .some((a) => a.taskId === task.id && a.status === 'pending');
+      if (!stillPending && task.status === 'waiting_approval') {
+        task.status = 'stopped';
+        task.phase = 'stopped';
+        this.lastActivityAtByTask.delete(task.id);
+        this.dispatchQueue.releaseExternal(task.id);
+      }
+      task.updatedAt = new Date().toISOString();
+      this.store.upsertTask(task);
+    }
+    this.emitState();
+    return { ok: true };
+  }
+
   private async resumeTaskAfterApproval(
     approval: ApprovalRecord,
     approved: boolean,

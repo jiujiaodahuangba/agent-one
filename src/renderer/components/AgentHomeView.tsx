@@ -13,17 +13,10 @@ import {
   Rocket,
   RotateCcw,
   Send,
-  ShieldAlert,
   Sparkles,
   Wrench,
   X,
-  XCircle,
 } from 'lucide-react';
-import {
-  formatOptionShortBadge,
-  formatSelectedOptionNote,
-  resolveApprovalOptions,
-} from '../../shared/approvalOptions';
 import { computeAgentDeliveryMetrics } from '../../shared/agentMetrics';
 import { formatDuration } from '../../shared/formatters';
 import { isIssueOpen } from '../../shared/issueFilters';
@@ -35,7 +28,7 @@ import type {
 } from '../../shared/types';
 import type { SettingsSection } from './AppSettingsView';
 import { ComposerControlBar } from './ComposerControlBar';
-import { ApprovalOptionsSelector, NoticeBanner, StatusPill } from './UiPrimitives';
+import { NoticeBanner, StatusPill } from './UiPrimitives';
 
 const QUICK_PROMPTS = [
   {
@@ -77,7 +70,7 @@ export function AgentHomeView({
   onOpenSetup: () => void;
   onOpenSettings?: (section?: SettingsSection) => void;
 }) {
-  const { config, issues, parkedIssues, approvals, serviceAlerts = [], memorySuggestions = [], mcpClientStatuses = [], status } = snapshot;
+  const { config, issues, parkedIssues, serviceAlerts = [], memorySuggestions = [], mcpClientStatuses = [], status } = snapshot;
 
   const availableAgents = useMemo(() => {
     return config.agents.filter((a) => a.enabled);
@@ -103,7 +96,6 @@ export function AgentHomeView({
   const [customRepoPath, setCustomRepoPath] = useState('');
   const [sending, setSending] = useState(false);
   const [busyAction, setBusyAction] = useState('');
-  const [selectedApprovalOptions, setSelectedApprovalOptions] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'warn' | 'error'; text: string } | null>(null);
 
   const selectedAgent = useMemo(
@@ -132,10 +124,6 @@ export function AgentHomeView({
   const openIssues = useMemo(
     () => issues.filter((i) => isIssueOpen(i) && !parkedIssues[i.key]),
     [issues, parkedIssues],
-  );
-  const pendingApprovals = useMemo(
-    () => approvals.filter((a) => a.status === 'pending'),
-    [approvals],
   );
   const openServiceAlerts = useMemo(
     () => serviceAlerts.filter((a) => !a.acknowledged),
@@ -277,68 +265,6 @@ export function AgentHomeView({
           {notice && (
             <NoticeBanner tone={notice.tone} text={notice.text} onDismiss={() => setNotice(null)} />
           )}
-
-          {/* Pending Approvals Urgent Dock */}
-          {pendingApprovals.map((apr) => {
-            const linkedTask = snapshot.tasks.find((t) => t.id === apr.taskId);
-            const options = resolveApprovalOptions(apr, linkedTask?.messages);
-            const selectedOption =
-              options.find((o) => o.id === selectedApprovalOptions[apr.id]) ||
-              options.find((o) => o.recommended) ||
-              options[0];
-            return (
-              <div key={apr.id} className="delivery-card approval-card">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: 1 }}>
-                    <ShieldAlert size={18} style={{ color: 'var(--warn)', flexShrink: 0 }} />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 650, fontSize: 13.5 }}>待你拍板：{apr.title}</div>
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{apr.reason}</div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    {apr.taskId && (
-                      <button type="button" className="btn btn-sm" onClick={() => onOpenTask(apr.taskId)}>
-                        进线程看详情
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      onClick={() => void window.agenti.rejectRequest({ approvalId: apr.id })}
-                    >
-                      <XCircle size={12} /> 拒绝
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-success"
-                      onClick={() =>
-                        void window.agenti.approveRequest({
-                          approvalId: apr.id,
-                          userNote: selectedOption ? formatSelectedOptionNote(selectedOption) : undefined,
-                        })
-                      }
-                    >
-                      <Check size={12} />{' '}
-                      {selectedOption
-                        ? `批准 ${formatOptionShortBadge(selectedOption)}`
-                        : '批准继续'}
-                    </button>
-                  </div>
-                </div>
-                {options.length > 0 && (
-                  <ApprovalOptionsSelector
-                    options={options}
-                    selectedId={selectedOption?.id || ''}
-                    onSelect={(optionId) =>
-                      setSelectedApprovalOptions((prev) => ({ ...prev, [apr.id]: optionId }))
-                    }
-                    compact
-                  />
-                )}
-              </div>
-            );
-          })}
 
           {/* B. Proactive Service Anomaly Alert Cards */}
           {openServiceAlerts.map((alert) => (

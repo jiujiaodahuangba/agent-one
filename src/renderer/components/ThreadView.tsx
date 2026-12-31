@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  EyeOff,
   FileDiff,
   FolderOpen,
   GitFork,
@@ -312,6 +313,25 @@ export function ThreadView({
           text: approve
             ? `已批准「${apr.title}」${selectedOption ? `（${formatOptionShortBadge(selectedOption)}）` : ''}，正在自动恢复 ${task.agentName} 继续执行。`
             : `已拒绝「${apr.title}」，已通知 ${task.agentName} 调整处理。`,
+        });
+      }
+    } finally {
+      setDecidingId('');
+    }
+  };
+
+  const handleDismissApproval = async (apr: ApprovalRecord) => {
+    setDecidingId(apr.id);
+    setNotice(null);
+    try {
+      const rawNote = approvalNotes[apr.id]?.trim() || undefined;
+      const res = await window.agenti.dismissApproval({ approvalId: apr.id, userNote: rawNote });
+      if (!res.ok) {
+        setNotice({ tone: 'error', text: res.error || '忽略审批失败' });
+      } else {
+        setNotice({
+          tone: 'info',
+          text: `已忽略审批「${apr.title}」，未唤醒 ${task.agentName}。`,
         });
       }
     } finally {
@@ -719,7 +739,7 @@ export function ThreadView({
             </div>
             )}
 
-            <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' }}>
+            <div className="approval-card-actions">
               <input
                 className="input input-sm"
                 placeholder="可选：补充指示给 AI（例如：仅发后端、或改转派给前端）..."
@@ -728,6 +748,15 @@ export function ThreadView({
                   setApprovalNotes((prev) => ({ ...prev, [apr.id]: e.target.value }))
                 }
               />
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                title="静默关闭此审批单，不唤醒 AI"
+                disabled={decidingId === apr.id}
+                onClick={() => void handleDismissApproval(apr)}
+              >
+                <EyeOff size={13} /> 忽略
+              </button>
               <button
                 type="button"
                 className="btn btn-sm btn-danger"

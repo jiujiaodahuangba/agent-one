@@ -1451,6 +1451,10 @@ export interface AgentiApi {
     approvalId: string;
     userNote?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  dismissApproval: (params: {
+    approvalId: string;
+    userNote?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   detectImpact: (params: {
     serviceIds?: string[];
     repoPaths?: string[];
@@ -1559,6 +1563,7 @@ export interface AgentiApi {
   toastParkIssue: (issueKey: string) => Promise<{ ok: boolean; error?: string }>;
   toastApproveRequest: (approvalId: string, userNote?: string) => Promise<{ ok: boolean; error?: string }>;
   toastRejectRequest: (approvalId: string, userNote?: string) => Promise<{ ok: boolean; error?: string }>;
+  toastDismissApproval: (approvalId: string, userNote?: string) => Promise<{ ok: boolean; error?: string }>;
   toastInvestigateServiceAlert: (alertId: string) => Promise<{ ok: boolean; error?: string }>;
   toastRollbackServiceAlert: (
     serviceId: string,

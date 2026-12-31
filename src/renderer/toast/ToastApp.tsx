@@ -240,6 +240,14 @@ export function ToastApp() {
               <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
                 <button
                   type="button"
+                  className="btn btn-sm btn-ghost"
+                  title="静默关闭此审批单，不唤醒 AI"
+                  onClick={() => void window.agenti.toastDismissApproval(payload.approvalEvent!.approvalId)}
+                >
+                  忽略
+                </button>
+                <button
+                  type="button"
                   className="btn btn-sm btn-danger"
                   onClick={() => void window.agenti.toastRejectRequest(payload.approvalEvent!.approvalId)}
                 >

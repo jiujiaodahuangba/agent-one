@@ -44,6 +44,7 @@ const api: AgentiApi = {
   openInAgent: (taskId) => ipcRenderer.invoke('agenti:openInAgent', taskId),
   approveRequest: (params) => ipcRenderer.invoke('agenti:approveRequest', params),
   rejectRequest: (params) => ipcRenderer.invoke('agenti:rejectRequest', params),
+  dismissApproval: (params) => ipcRenderer.invoke('agenti:dismissApproval', params),
   detectImpact: (params) => ipcRenderer.invoke('agenti:detectImpact', params),
   getDependencyGraph: () => ipcRenderer.invoke('agenti:getDependencyGraph'),
   testServerConnection: (server) => ipcRenderer.invoke('agenti:testServerConnection', server),
@@ -120,6 +121,8 @@ const api: AgentiApi = {
     ipcRenderer.invoke('agenti:toastApproveRequest', approvalId, userNote),
   toastRejectRequest: (approvalId, userNote) =>
     ipcRenderer.invoke('agenti:toastRejectRequest', approvalId, userNote),
+  toastDismissApproval: (approvalId, userNote) =>
+    ipcRenderer.invoke('agenti:toastDismissApproval', approvalId, userNote),
   toastInvestigateServiceAlert: (alertId) =>
     ipcRenderer.invoke('agenti:toastInvestigateServiceAlert', alertId),
   toastRollbackServiceAlert: (serviceId, alertId) =>

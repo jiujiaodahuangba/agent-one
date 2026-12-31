@@ -510,6 +510,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('agenti:rejectRequest', (_e, params: { approvalId: string; userNote?: string }) =>
     orchestrator!.rejectRequest(params.approvalId, params.userNote),
   );
+  ipcMain.handle('agenti:dismissApproval', (_e, params: { approvalId: string; userNote?: string }) =>
+    orchestrator!.dismissApproval(params.approvalId, params.userNote),
+  );
 
   // Release Engine & Dependency Graph
   ipcMain.handle('agenti:detectImpact', async (_e, params) => {
@@ -772,6 +775,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle('agenti:toastRejectRequest', async (_e, approvalId: string, userNote?: string) => {
     toastManager.hide();
     return orchestrator!.rejectRequest(approvalId, userNote);
+  });
+  ipcMain.handle('agenti:toastDismissApproval', (_e, approvalId: string, userNote?: string) => {
+    toastManager.hide();
+    return orchestrator!.dismissApproval(approvalId, userNote);
   });
   ipcMain.handle('agenti:toastInvestigateServiceAlert', async (_e, alertId: string) => {
     toastManager.hide();
