@@ -965,19 +965,19 @@ export async function executeAntigravityCli(params: {
   }
 }
 
-export async function executeCodeBuddyCli(params: {
-  bin: string;
+export const CODEBUDDY_AGENT_ONE_ALLOWED_TOOLS = [
+  'DeferExecuteTool(mcp__agent-one__*)',
+  'mcp__agent-one__*',
+];
+
+export function buildCodeBuddyArgs(params: {
   agent: AgentConfig;
   workDir: string;
   extraDirs?: string[];
-  prompt: string;
   mode?: DispatchMode;
   sessionId?: string;
-  extraEnv?: Record<string, string>;
-  signal?: AbortSignal;
-  onProgress?: (rawSnippet: string, streamingText?: string, streamingSteps?: TaskWorkStep[]) => void;
-}): Promise<{ sessionId?: string; assistantText: string; rawLog: string; steps?: TaskWorkStep[] }> {
-  const { bin, agent, workDir, extraDirs, prompt, mode, sessionId, extraEnv, signal, onProgress } = params;
+}): string[] {
+  const { agent, workDir, extraDirs, mode, sessionId } = params;
   const permMode =
     mode === 'analyze-only' ? 'plan' : agent.codebuddyPermissionMode || 'acceptEdits';
   const args = ['-p'];
@@ -986,6 +986,11 @@ export async function executeCodeBuddyCli(params: {
     '--output-format',
     'stream-json',
     '--include-partial-messages',
+    // Pre-authorize Agent One's own MCP tools (both deferred via DeferExecuteTool and direct)
+    // because headless -p mode cannot prompt interactively; Agent One's PolicyGate still gates writes.
+    // Place before --permission-mode so the variadic <tools...> flag terminates cleanly.
+    '--allowedTools',
+    ...CODEBUDDY_AGENT_ONE_ALLOWED_TOOLS,
     '--permission-mode',
     permMode,
   );
@@ -1000,6 +1005,23 @@ export async function executeCodeBuddyCli(params: {
     args.push('--add-dir', ...validExtraDirs);
   }
   args.push(...parseExtraArgs(agent.extraArgs));
+  return args;
+}
+
+export async function executeCodeBuddyCli(params: {
+  bin: string;
+  agent: AgentConfig;
+  workDir: string;
+  extraDirs?: string[];
+  prompt: string;
+  mode?: DispatchMode;
+  sessionId?: string;
+  extraEnv?: Record<string, string>;
+  signal?: AbortSignal;
+  onProgress?: (rawSnippet: string, streamingText?: string, streamingSteps?: TaskWorkStep[]) => void;
+}): Promise<{ sessionId?: string; assistantText: string; rawLog: string; steps?: TaskWorkStep[] }> {
+  const { bin, agent, workDir, extraDirs, prompt, mode, sessionId, extraEnv, signal, onProgress } = params;
+  const args = buildCodeBuddyArgs({ agent, workDir, extraDirs, mode, sessionId });
 
   let liveBuf = '';
   const res = await spawnCommand(bin, args, {

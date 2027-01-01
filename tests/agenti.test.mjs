@@ -2913,3 +2913,43 @@ test('llmHelper (Vercel AI SDK + Zod) normalizes endpoints, supports OpenAI/Anth
     await new Promise((resolve) => srv.close(resolve));
   }
 });
+
+// ============================================================================
+// 20. CodeBuddy CLI headless allowedTools pre-authorization for agent-one MCP
+// ============================================================================
+test('buildCodeBuddyArgs pre-authorizes agent-one MCP tools (deferred & direct) before --permission-mode', () => {
+  const { buildCodeBuddyArgs, CODEBUDDY_AGENT_ONE_ALLOWED_TOOLS } = runnerMod.default || runnerMod;
+  const agent = {
+    id: 'agent-codebuddy',
+    name: 'CodeBuddy CLI',
+    kind: 'codebuddy',
+    enabled: true,
+    model: 'hy4std',
+    codebuddyPermissionMode: 'acceptEdits',
+    extraArgs: '--max-turns 8',
+  };
+  const args = buildCodeBuddyArgs({
+    agent,
+    workDir: os.tmpdir(),
+    mode: 'worktree-fix',
+  });
+  const allowedIdx = args.indexOf('--allowedTools');
+  const permIdx = args.indexOf('--permission-mode');
+  assert.ok(allowedIdx > 0, 'must include --allowedTools');
+  assert.ok(permIdx > allowedIdx + CODEBUDDY_AGENT_ONE_ALLOWED_TOOLS.length, '--allowedTools must terminate at --permission-mode');
+  assert.deepEqual(
+    args.slice(allowedIdx + 1, permIdx),
+    ['DeferExecuteTool(mcp__agent-one__*)', 'mcp__agent-one__*'],
+  );
+  assert.equal(args[permIdx + 1], 'acceptEdits');
+  assert.ok(args.includes('--max-turns') && args.includes('8'));
+
+  // analyze-only overrides permission mode to plan while keeping agent-one MCP read access
+  const planArgs = buildCodeBuddyArgs({
+    agent,
+    workDir: os.tmpdir(),
+    mode: 'analyze-only',
+  });
+  assert.equal(planArgs[planArgs.indexOf('--permission-mode') + 1], 'plan');
+  assert.ok(planArgs.includes('DeferExecuteTool(mcp__agent-one__*)'));
+});

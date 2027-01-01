@@ -695,9 +695,13 @@ export function AgentsView({
                       }
                     >
                       <option value="acceptEdits">自动接受修改 (acceptEdits)</option>
+                      <option value="auto">智能放行 (auto)</option>
                       <option value="bypassPermissions">跳过交互确认 (bypassPermissions)</option>
                       <option value="plan">只读规划 (plan)</option>
                     </select>
+                    <span className="field-hint">
+                      Agent One 内置 MCP 已自动预放行；无交互下如需执行命令或外部 MCP，请切为 auto 或 bypassPermissions
+                    </span>
                   </div>
                 )}
 
